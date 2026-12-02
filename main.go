@@ -14,6 +14,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	_ "time/tzdata" // embed the IANA zone database: Windows machines without Go have none
 )
 
 //go:embed web/index.html
