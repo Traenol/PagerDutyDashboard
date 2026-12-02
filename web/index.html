@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PagerDuty Readiness</title>
+<style>
+  :root{--bg:#f6f7f9;--card:#fff;--ink:#1d2433;--mute:#667085;--line:#e3e6eb;--accent:#2f5fd0;
+    --red:#d92d20;--redbg:#fef3f2;--amber:#b54708;--amberbg:#fffaeb;--green:#067647;--greenbg:#ecfdf3;--na:#667085;--nabg:#f2f4f7}
+  @media (prefers-color-scheme:dark){:root{--bg:#12151c;--card:#1b2029;--ink:#e8eaf0;--mute:#9aa3b2;--line:#2c3340;--accent:#7a9cff;
+    --red:#ff8a80;--redbg:#3a1a18;--amber:#f5c26b;--amberbg:#3a2d12;--green:#6ee7a1;--greenbg:#12301f;--na:#9aa3b2;--nabg:#232a35}}
+  *{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,Segoe UI,sans-serif}
+  header{display:flex;align-items:center;gap:16px;padding:12px 24px;background:var(--card);border-bottom:1px solid var(--line);flex-wrap:wrap}
+  h1{font-size:18px;margin:0 12px 0 0} nav button{background:none;border:0;padding:8px 14px;font:inherit;color:var(--mute);cursor:pointer;border-bottom:2px solid transparent}
+  nav button.on{color:var(--ink);border-color:var(--accent);font-weight:600}
+  .sp{flex:1} main{max-width:1280px;margin:0 auto;padding:20px 24px 60px}
+  button.act{background:var(--accent);color:#fff;border:0;border-radius:6px;padding:8px 14px;font:inherit;cursor:pointer}
+  button.act[disabled]{opacity:.5;cursor:default} button.sec{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:8px 14px;font:inherit;cursor:pointer}
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px;margin:16px 0}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;border-top:5px solid var(--na);cursor:pointer}
+  .card.sel{outline:2px solid var(--accent)}
+  .card.red,.card.fail{border-top-color:var(--red)} .card.amber{border-top-color:var(--amber)} .card.green,.card.pass{border-top-color:var(--green)}
+  .card .n{font-size:13px;color:var(--mute)} .card .p{font-size:38px;font-weight:700;margin:4px 0}
+  .card.red .p,.card.fail .p{color:var(--red)} .card.amber .p{color:var(--amber)} .card.green .p,.card.pass .p{color:var(--green)}
+  .card .d{font-size:12px;color:var(--mute)}
+  .muted{color:var(--mute)} .box{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin:14px 0}
+  table{border-collapse:collapse;width:100%;font-size:13px} th,td{padding:6px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+  th{position:sticky;top:0;background:var(--card);font-weight:600} .tw{max-height:420px;overflow:auto;border:1px solid var(--line);border-radius:6px;margin:6px 0 18px}
+  td.No{color:var(--red);font-weight:600} td.Yes{color:var(--green)}
+  pre{background:var(--nabg);padding:10px;border-radius:6px;max-height:160px;overflow:auto;font-size:12px;margin:8px 0}
+  label{display:block;font-weight:600;margin:14px 0 4px} input[type=text],input[type=password],textarea{width:100%;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font:inherit}
+  textarea{min-height:90px;font-family:ui-monospace,Consolas,monospace} .row{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
+  .err{color:var(--red)} .hide{display:none} small{color:var(--mute)}
+</style>
+</head>
+<body>
+<header>
+  <h1>PagerDuty Dashboards</h1>
+  <nav><button id="t-ready" class="on">Readiness Review</button><button id="t-set">Settings</button></nav>
+  <span class="sp"></span>
+  <button class="act" id="run">Run review</button>
+  <button class="sec" id="dl" disabled>Download Report</button>
+</header>
+<main>
+<section id="v-ready">
+  <div id="meta" class="muted">No review has been run yet. Click “Run review”.</div>
+  <div id="err" class="err"></div>
+  <pre id="log" class="hide"></pre>
+  <div class="cards" id="cards"></div>
+  <div class="box hide" id="detail"></div>
+</section>
+<section id="v-set" class="hide">
+  <div class="box">
+    <h3 style="margin-top:0">PagerDuty API key</h3>
+    <div class="muted" id="keyinfo"></div>
+    <label for="key">Override key (leave blank to keep current / use .env)</label>
+    <input type="password" id="key" autocomplete="off" placeholder="paste a new read-only API key">
+    <h3>Exclusions <small>(one PagerDuty ID per line; excluded items are left out of all calculations and exports)</small></h3>
+    <label for="it">Only include these teams <small>(optional; if any IDs are listed, every other team is out of scope. Exclusions below still apply)</small></label>
+    <textarea id="it"></textarea>
+    <div class="row">
+      <div><label for="xu">Users</label><textarea id="xu"></textarea></div>
+      <div><label for="xt">Teams</label><textarea id="xt"></textarea></div>
+      <div><label for="xs">Services</label><textarea id="xs"></textarea></div>
+    </div>
+    <h3>Dates &amp; thresholds</h3>
+    <div class="row">
+      <div><label for="td">Target date (MM-DD-YYYY, through end of day)</label><input type="text" id="td"></div>
+      <div><label for="ss">Season start (MM-DD-YYYY, also the Schedule Completeness start)</label><input type="text" id="ss"></div>
+      <div><label for="tz">Time zone</label><input type="text" id="tz"></div>
+      <div><label for="rb">Red below %</label><input type="text" id="rb"></div>
+      <div><label for="ab">Amber below %</label><input type="text" id="ab"></div>
+    </div>
+    <label for="hw">Holiday windows <small>(Name, start MM-DD-YYYY, end MM-DD-YYYY inclusive; one per line, comma separated)</small></label>
+    <textarea id="hw"></textarea>
+    <label for="xr">Excluded base roles <small>(one per line)</small></label>
+    <textarea id="xr" style="min-height:60px"></textarea>
+    <p><button class="act" id="save">Save settings</button> <span id="saved" class="muted"></span></p>
+  </div>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const H={'X-Requested-With':'pd-readiness','Content-Type':'application/json'};
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let report=null, selected=0, timer=null;
+
+function tab(name){
+  $('v-ready').classList.toggle('hide',name!=='ready'); $('v-set').classList.toggle('hide',name!=='set');
+  $('t-ready').classList.toggle('on',name==='ready'); $('t-set').classList.toggle('on',name==='set');
+}
+$('t-ready').onclick=()=>tab('ready'); $('t-set').onclick=()=>tab('set');
+
+function render(){
+  if(!report) return;
+  $('meta').textContent=`Generated ${report.generated_at} · season ${report.window} · Red < ${report.red_below}%, Amber < ${report.amber_below}%`;
+  $('cards').innerHTML=report.metrics.map((m,i)=>`<div class="card ${m.status} ${i===selected?'sel':''}" data-i="${i}">
+    <div class="n">${esc(m.name)}</div><div class="p">${m.info?m.num:m.status==='na'?'n/a':m.pct.toFixed(1)+'%'}</div>
+    <div class="d">${m.pass_fail?`<b>${m.status==='pass'?'PASS':'FAIL'}</b> · ${m.num} of ${m.den} ${esc(m.unit)}`:m.info?`of ${m.den} in-scope ${esc(m.unit)}`:`${m.num} of ${m.den} ${esc(m.unit)}`}</div>${m.note?`<div class="d">${esc(m.note)}</div>`:''}</div>`).join('');
+  document.querySelectorAll('.card').forEach(c=>c.onclick=()=>{selected=+c.dataset.i;render()});
+  const m=report.metrics[selected];
+  const tables=m.tables.map(t=>{
+    const rows=t.rows.slice(0,1000);
+    return `<h4 style="margin-bottom:0">${esc(t.name)} <small>(${t.rows.length} rows${t.rows.length>1000?', first 1000 shown — full data in the Excel report':''})</small></h4>
+    <div class="tw"><table><thead><tr>${t.columns.map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${
+      rows.map(r=>`<tr>${r.map((v,i)=>t.columns[i]==='URL'&&v?`<td>${String(v).split(';').map(u=>u.trim()).filter(u=>/^https:\/\//.test(u)).map((u,k,arr)=>`<a href="${esc(u)}" target="_blank" rel="noopener">Open${arr.length>1?' '+(k+1):''}</a>`).join(' ')}</td>`:`<td>${esc(v)}</td>`).join('')}</tr>`).join('')||`<tr><td colspan="${t.columns.length}" class="muted">No rows</td></tr>`}</tbody></table></div>`}).join('');
+  $('detail').classList.remove('hide');
+  $('detail').innerHTML=`<h3 style="margin-top:0">${esc(m.name)}</h3><p class="muted">${esc(m.definition)}</p>`+tables+`<p class="muted">${report.counts.map(esc).join(' · ')}</p>`;
+  $('dl').disabled=false;
+}
+
+async function poll(){
+  const s=await (await fetch('/api/status')).json();
+  const log=$('log'); log.classList.toggle('hide',!s.logs||!s.logs.length); log.textContent=(s.logs||[]).join('\n'); log.scrollTop=log.scrollHeight;
+  $('err').textContent=s.error||'';
+  $('run').disabled=s.running; $('run').textContent=s.running?'Running…':'Run review';
+  if(s.report){report=s.report;render();}
+  if(s.running){timer=setTimeout(poll,1000);} else {timer=null; if(s.report) log.classList.add('hide');}
+}
+$('run').onclick=async()=>{
+  $('err').textContent='';
+  const r=await fetch('/api/run',{method:'POST',headers:H});
+  if(!r.ok){$('err').textContent=(await r.json()).error||'failed';return;}
+  poll();
+};
+$('dl').onclick=()=>{location.href='/api/report.xlsx'};
+
+const lines=t=>t.split('\n').map(s=>s.trim()).filter(Boolean);
+async function loadSettings(){
+  const d=await (await fetch('/api/settings')).json(), s=d.settings;
+  $('keyinfo').textContent=d.key_source==='none'?'No API key configured.':`Using key ${d.key_hint} from ${d.key_source}.`;
+  $('it').value=(s.included_teams||[]).join('\n'); $('xu').value=(s.excluded_users||[]).join('\n'); $('xt').value=(s.excluded_teams||[]).join('\n'); $('xs').value=(s.excluded_services||[]).join('\n');
+  $('td').value=s.target_date; $('ss').value=s.season_start; $('tz').value=s.time_zone; $('rb').value=s.red_below; $('ab').value=s.amber_below;
+  $('hw').value=(s.holiday_windows||[]).map(w=>[w.name,w.start,w.end].join(', ')).join('\n'); $('xr').value=(s.excluded_roles||[]).join('\n');
+}
+$('save').onclick=async()=>{
+  const body={api_key:$('key').value.trim(),included_teams:lines($('it').value),excluded_users:lines($('xu').value),excluded_teams:lines($('xt').value),excluded_services:lines($('xs').value),
+    target_date:$('td').value.trim(),season_start:$('ss').value.trim(),time_zone:$('tz').value.trim(),red_below:+$('rb').value,amber_below:+$('ab').value,
+    excluded_roles:lines($('xr').value),
+    holiday_windows:lines($('hw').value).map(l=>{const p=l.split(',').map(x=>x.trim());return{name:p[0],start:p[1],end:p[2]}})};
+  const r=await fetch('/api/settings',{method:'PUT',headers:H,body:JSON.stringify(body)});
+  $('saved').textContent=r.ok?'Saved.':'Error: '+((await r.json()).error||r.status); $('key').value='';
+  if(r.ok) loadSettings();
+};
+loadSettings(); poll();
+</script>
+</body>
+</html>

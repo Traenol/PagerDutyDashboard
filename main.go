@@ -1,0 +1,214 @@
+package main
+
+import (
+	"context"
+	_ "embed"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+//go:embed web/index.html
+var indexHTML []byte
+
+type job struct {
+	mu      sync.Mutex
+	running bool
+	logs    []string
+	err     string
+	report  *Report
+}
+
+func (j *job) logf(s string) {
+	j.mu.Lock()
+	j.logs = append(j.logs, time.Now().Format("15:04:05")+"  "+s)
+	j.mu.Unlock()
+}
+
+type app struct {
+	store *Store
+	env   map[string]string
+	job   job
+}
+
+func (a *app) apiKey() string {
+	if k := a.store.Get().APIKey; k != "" {
+		return k
+	}
+	if k := os.Getenv("PAGERDUTY_API_KEY"); k != "" {
+		return k
+	}
+	return a.env["PAGERDUTY_API_KEY"]
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// guard blocks DNS-rebinding (Host check) and cross-site writes (custom header).
+func guard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, _, err := net.SplitHostPort(r.Host)
+		if err != nil {
+			host = r.Host
+		}
+		if host != "127.0.0.1" && host != "localhost" && host != "[::1]" && host != "::1" {
+			http.Error(w, "forbidden host", http.StatusForbidden)
+			return
+		}
+		if r.Method != http.MethodGet && r.Header.Get("X-Requested-With") != "pd-readiness" {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (a *app) settingsOut() map[string]any {
+	s := a.store.Get()
+	key := a.apiKey()
+	masked := ""
+	if len(key) > 4 {
+		masked = strings.Repeat("•", 8) + key[len(key)-4:]
+	} else if key != "" {
+		masked = "••••"
+	}
+	src := "none"
+	if s.APIKey != "" {
+		src = "settings"
+	} else if key != "" {
+		src = ".env"
+	}
+	s.APIKey = ""
+	return map[string]any{"settings": s, "key_hint": masked, "key_source": src}
+}
+
+func (a *app) routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write(indexHTML)
+	})
+	mux.HandleFunc("/api/settings", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			var in Settings
+			if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+				writeJSON(w, 400, map[string]string{"error": err.Error()})
+				return
+			}
+			in.ExcludedUsers, in.ExcludedTeams, in.ExcludedServices = cleanList(in.ExcludedUsers), cleanList(in.ExcludedTeams), cleanList(in.ExcludedServices)
+			in.IncludedTeams = cleanList(in.IncludedTeams)
+			if _, err := time.LoadLocation(in.TimeZone); err != nil {
+				writeJSON(w, 400, map[string]string{"error": "invalid time zone"})
+				return
+			}
+			loc, _ := time.LoadLocation(in.TimeZone)
+			if _, _, _, err := resolveDates(in, loc); err != nil {
+				writeJSON(w, 400, map[string]string{"error": err.Error()})
+				return
+			}
+			if err := a.store.Set(in); err != nil {
+				writeJSON(w, 500, map[string]string{"error": err.Error()})
+				return
+			}
+		}
+		writeJSON(w, 200, a.settingsOut())
+	})
+	mux.HandleFunc("/api/run", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", 405)
+			return
+		}
+		key := a.apiKey()
+		if key == "" {
+			writeJSON(w, 400, map[string]string{"error": "No API key: set PAGERDUTY_API_KEY in .env or on the Settings tab."})
+			return
+		}
+		a.job.mu.Lock()
+		if a.job.running {
+			a.job.mu.Unlock()
+			writeJSON(w, 409, map[string]string{"error": "already running"})
+			return
+		}
+		a.job.running, a.job.logs, a.job.err = true, nil, ""
+		a.job.mu.Unlock()
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+			defer cancel()
+			rep, err := Analyze(ctx, a.store.Get(), key, a.job.logf)
+			a.job.mu.Lock()
+			defer a.job.mu.Unlock()
+			a.job.running = false
+			if err != nil {
+				a.job.err = err.Error()
+				return
+			}
+			a.job.report = rep
+		}()
+		writeJSON(w, 202, map[string]string{"status": "started"})
+	})
+	mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
+		a.job.mu.Lock()
+		defer a.job.mu.Unlock()
+		writeJSON(w, 200, map[string]any{"running": a.job.running, "logs": a.job.logs, "error": a.job.err, "report": a.job.report})
+	})
+	mux.HandleFunc("/api/report.xlsx", func(w http.ResponseWriter, r *http.Request) {
+		a.job.mu.Lock()
+		rep := a.job.report
+		a.job.mu.Unlock()
+		if rep == nil {
+			http.Error(w, "run the review first", 409)
+			return
+		}
+		b, err := BuildWorkbook(rep)
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="pagerduty-readiness-%s.xlsx"`, time.Now().Format("2006-01-02")))
+		_, _ = w.Write(b)
+	})
+	return guard(mux)
+}
+
+func main() {
+	env := loadDotEnv(".env")
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = env["PORT"]
+	}
+	if port == "" {
+		port = "8765"
+	}
+	a := &app{store: NewStore("settings.json"), env: env}
+	addr := "127.0.0.1:" + port
+	log.Printf("PagerDuty Readiness dashboard: http://%s", addr)
+	srv := &http.Server{Addr: addr, Handler: a.routes()}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		<-ctx.Done()
+		log.Println("Shutting down…")
+		sc, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sc)
+	}()
+	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		log.Fatal(err)
+	}
+}

@@ -1,0 +1,900 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"net/url"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+type Table struct {
+	Name    string   `json:"name"`
+	Columns []string `json:"columns"`
+	Rows    [][]any  `json:"rows"`
+}
+
+type Metric struct {
+	Key        string  `json:"key"`
+	Name       string  `json:"name"`
+	Definition string  `json:"definition"`
+	Pct        float64 `json:"pct"`
+	Num        float64 `json:"num"`
+	Den        float64 `json:"den"`
+	Unit       string  `json:"unit"`
+	Info       bool    `json:"info"` // informational: no percentage or colour
+	PassFail   bool    `json:"pass_fail"`
+	Status     string  `json:"status"` // red | amber | green | na
+	Note       string  `json:"note"`
+	Tables     []Table `json:"tables"`
+}
+
+type Report struct {
+	GeneratedAt string   `json:"generated_at"`
+	TimeZone    string   `json:"time_zone"`
+	Window      string   `json:"window"`
+	Counts      []string `json:"counts"`
+	Metrics     []Metric `json:"metrics"`
+	RedBelow    float64  `json:"red_below"`
+	AmberBelow  float64  `json:"amber_below"`
+}
+
+// ---- time spans ----
+
+type span struct{ s, e time.Time }
+
+func mergeSpans(in []span) []span {
+	sp := make([]span, 0, len(in))
+	for _, x := range in {
+		if x.e.After(x.s) {
+			sp = append(sp, x)
+		}
+	}
+	sort.Slice(sp, func(i, j int) bool { return sp[i].s.Before(sp[j].s) })
+	var out []span
+	for _, x := range sp {
+		if n := len(out); n > 0 && !x.s.After(out[n-1].e) {
+			if x.e.After(out[n-1].e) {
+				out[n-1].e = x.e
+			}
+			continue
+		}
+		out = append(out, x)
+	}
+	return out
+}
+
+func clip(sp []span, r span) []span {
+	var out []span
+	for _, x := range sp {
+		if x.s.Before(r.s) {
+			x.s = r.s
+		}
+		if x.e.After(r.e) {
+			x.e = r.e
+		}
+		if x.e.After(x.s) {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+func hoursOf(sp []span) float64 {
+	var h float64
+	for _, x := range sp {
+		h += x.e.Sub(x.s).Hours()
+	}
+	return h
+}
+
+// gaps returns the parts of req not covered by cov (cov must be merged).
+func gaps(req span, cov []span) []span {
+	var out []span
+	cur := req.s
+	for _, c := range clip(cov, req) {
+		if c.s.After(cur) {
+			out = append(out, span{cur, c.s})
+		}
+		if c.e.After(cur) {
+			cur = c.e
+		}
+	}
+	if req.e.After(cur) {
+		out = append(out, span{cur, req.e})
+	}
+	return out
+}
+
+func pctOf(num, den float64) float64 {
+	if den == 0 {
+		return 0
+	}
+	return num / den * 100
+}
+
+func statusOf(s Settings, pct, den float64) string {
+	switch {
+	case den == 0:
+		return "na"
+	case pct < s.RedBelow:
+		return "red"
+	case pct < s.AmberBelow:
+		return "amber"
+	}
+	return "green"
+}
+
+func round1(f float64) float64 { return float64(int(f*10+0.5)) / 10 }
+
+const dateLayout = "01-02-2006" // MM-DD-YYYY
+
+func parseDate(v string, loc *time.Location) (time.Time, error) {
+	t, err := time.ParseInLocation(dateLayout, strings.TrimSpace(v), loc)
+	if err != nil {
+		return t, fmt.Errorf("invalid date %q: use MM-DD-YYYY", v)
+	}
+	return t, nil
+}
+
+type resolvedWindow struct {
+	Name string
+	span
+}
+
+// resolveDates parses the MM-DD-YYYY settings. The season runs from the start
+// of season_start through the end of target_date; each holiday window runs
+// from the start of its first day through the end of its last day.
+func resolveDates(s Settings, loc *time.Location) (seasonStart, targetEnd time.Time, wins []resolvedWindow, err error) {
+	t, err := parseDate(s.TargetDate, loc)
+	if err != nil {
+		return
+	}
+	targetEnd = t.AddDate(0, 0, 1)
+	if seasonStart, err = parseDate(s.SeasonStart, loc); err != nil {
+		return
+	}
+	if !seasonStart.Before(targetEnd) {
+		err = fmt.Errorf("season start must be before the target date")
+		return
+	}
+	for _, w := range s.HolidayWindows {
+		st, e1 := parseDate(w.Start, loc)
+		en, e2 := parseDate(w.End, loc)
+		if e1 != nil || e2 != nil || en.Before(st) {
+			err = fmt.Errorf("invalid holiday window %q: dates must be MM-DD-YYYY with end on or after start", w.Name)
+			return
+		}
+		wins = append(wins, resolvedWindow{w.Name, span{st, en.AddDate(0, 0, 1)}})
+	}
+	return
+}
+
+// ---- analysis ----
+
+type policyData struct {
+	ep        EscalationPolicy
+	users     map[int]map[string]bool // level -> eligible user ids
+	l1        []span
+	l1Sched   map[string]string // v3 schedule id -> name at level 1
+	l1URL     map[string]string // v3 schedule id -> html_url
+	schedCov  map[string][]span // schedule id -> level-1 spans of eligible users
+	services  []Service
+	l1Covered bool
+}
+
+func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) (*Report, error) {
+	loc, err := time.LoadLocation(s.TimeZone)
+	if err != nil {
+		return nil, fmt.Errorf("invalid time zone %q: %w", s.TimeZone, err)
+	}
+	now := time.Now().In(loc)
+	seasonStart, targetEnd, wins, err := resolveDates(s, loc)
+	if err != nil {
+		return nil, err
+	}
+	c := NewClient(apiKey)
+	exUsers, exTeams, exSvcs := toSet(s.ExcludedUsers), toSet(s.ExcludedTeams), toSet(s.ExcludedServices)
+	exRoles := toSet(s.ExcludedRoles)
+	fmtT := func(t time.Time) string { return t.In(loc).Format("01-02-2006 15:04 MST") }
+
+	logf("Loading users and notification rules…")
+	q := url.Values{"include[]": {"notification_rules", "contact_methods"}}
+	allUsers, err := fetchAll[User](ctx, c, "/users", q, "users")
+	if err != nil {
+		return nil, err
+	}
+	logf(fmt.Sprintf("  %d users", len(allUsers)))
+
+	logf("Loading teams…")
+	allTeams, err := fetchAll[Team](ctx, c, "/teams", nil, "teams")
+	if err != nil {
+		return nil, err
+	}
+	// An include list narrows scope to just those teams; excluded IDs still win.
+	includeOnly := len(s.IncludedTeams) > 0
+	incTeams := toSet(s.IncludedTeams)
+	if includeOnly {
+		for _, t := range allTeams {
+			if !incTeams[t.ID] {
+				exTeams[t.ID] = true
+			}
+		}
+	}
+	var teams []Team
+	for _, t := range allTeams {
+		if !exTeams[t.ID] {
+			teams = append(teams, t)
+		}
+	}
+	logf(fmt.Sprintf("  %d teams (%d after exclusions)", len(allTeams), len(teams)))
+
+	logf("Loading team memberships…")
+	members := make([][]Member, len(teams))
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var firstErr error
+	for i, t := range teams {
+		wg.Add(1)
+		go func(i int, id string) {
+			defer wg.Done()
+			m, e := fetchAll[Member](ctx, c, "/teams/"+id+"/members", nil, "members")
+			mu.Lock()
+			defer mu.Unlock()
+			if e != nil && firstErr == nil {
+				firstErr = e
+			}
+			members[i] = m
+		}(i, t.ID)
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
+
+	logf("Loading services and escalation policies…")
+	allSvcs, err := fetchAll[Service](ctx, c, "/services", url.Values{"include[]": {"teams"}}, "services")
+	if err != nil {
+		return nil, err
+	}
+	eps, err := fetchAll[EscalationPolicy](ctx, c, "/escalation_policies", nil, "escalation_policies")
+	if err != nil {
+		return nil, err
+	}
+	epByID := map[string]EscalationPolicy{}
+	for _, e := range eps {
+		epByID[e.ID] = e
+	}
+
+	// --- users ---
+	userByID := map[string]User{}
+	eligible := map[string]bool{} // exists, not excluded, role allowed
+	for _, u := range allUsers {
+		userByID[u.ID] = u
+		if !exUsers[u.ID] && !exRoles[u.Role] {
+			eligible[u.ID] = true
+		}
+	}
+	// manager emails per team (team role "manager"; excluded users never listed)
+	teamMgrs := map[string][]string{}
+	for i, t := range teams {
+		for _, m := range members[i] {
+			if m.Role != "manager" || exUsers[m.User.ID] {
+				continue
+			}
+			if u, ok := userByID[m.User.ID]; ok && u.Email != "" {
+				teamMgrs[t.ID] = append(teamMgrs[t.ID], u.Email)
+			}
+		}
+	}
+
+	// --- Metric 1: Notification readiness ---
+	qualifying := func(u User) []string {
+		var out []string
+		seen := map[string]bool{}
+		for _, r := range u.Rules {
+			if r.Urgency != "high" {
+				continue
+			}
+			var kind string
+			switch r.ContactMethod.Type {
+			case "sms_contact_method":
+				kind = "SMS"
+			case "phone_contact_method":
+				kind = "Phone"
+			case "push_notification_contact_method":
+				kind = "Push"
+			default:
+				continue
+			}
+			if r.ContactMethod.Enabled != nil && !*r.ContactMethod.Enabled {
+				continue
+			}
+			if !seen[kind] {
+				seen[kind] = true
+				out = append(out, kind)
+			}
+		}
+		sort.Strings(out)
+		return out
+	}
+	hasMobileMethod := func(u User) bool {
+		for _, cm := range u.CMs {
+			switch cm.Type {
+			case "sms_contact_method_reference", "phone_contact_method_reference", "push_notification_contact_method_reference":
+				return true
+			}
+		}
+		return false
+	}
+	respTeams := map[string][]string{} // user -> responder team names
+	for i, t := range teams {
+		for _, m := range members[i] {
+			if m.Role == "observer" || !eligible[m.User.ID] {
+				continue
+			}
+			respTeams[m.User.ID] = append(respTeams[m.User.ID], t.Name)
+		}
+	}
+	var respIDs []string
+	for id := range respTeams {
+		respIDs = append(respIDs, id)
+	}
+	sort.Slice(respIDs, func(i, j int) bool { return userByID[respIDs[i]].Name < userByID[respIDs[j]].Name })
+	nr := Table{Name: "Responders not ready", Columns: []string{"Name", "Email", "Teams", "Reason"}}
+	readyN := 0
+	for _, id := range respIDs {
+		u := userByID[id]
+		if len(qualifying(u)) > 0 {
+			readyN++
+			continue
+		}
+		reason := "No SMS, phone or push contact method: add one, then add a high-urgency notification rule that uses it"
+		if hasMobileMethod(u) {
+			reason = "Has an SMS/phone/push contact method but no active high-urgency notification rule using it: add a rule"
+		}
+		sort.Strings(respTeams[id])
+		nr.Rows = append(nr.Rows, []any{u.Name, u.Email, strings.Join(respTeams[id], "; "), reason})
+	}
+	m1 := Metric{Key: "notification", Name: "Notification Readiness",
+		Definition: "Unique in-scope responders with at least one active high-urgency notification rule using SMS, phone or push.",
+		Num:        float64(readyN), Den: float64(len(respIDs)), Unit: "responders", Tables: []Table{nr}}
+
+	// --- scope services / policies ---
+	svcTeams := map[string][]Ref{} // in-scope service -> in-scope teams
+	pols := map[string]*policyData{}
+	var polOrder []string
+	for _, sv := range allSvcs {
+		if exSvcs[sv.ID] {
+			continue
+		}
+		var tr []Ref
+		for _, r := range sv.Teams {
+			if !exTeams[r.ID] {
+				tr = append(tr, r)
+			}
+		}
+		if len(sv.Teams) > 0 && len(tr) == 0 {
+			continue // every team of this service is excluded
+		}
+		if includeOnly && len(sv.Teams) == 0 {
+			continue // no team: cannot belong to an included team
+		}
+		svcTeams[sv.ID] = tr
+		ep, found := epByID[sv.EscalationPolicy.ID]
+		if !found {
+			continue
+		}
+		p := pols[ep.ID]
+		if p == nil {
+			p = &policyData{ep: ep, users: map[int]map[string]bool{}, l1Sched: map[string]string{}, l1URL: map[string]string{}, schedCov: map[string][]span{}}
+			pols[ep.ID] = p
+			polOrder = append(polOrder, ep.ID)
+		}
+		p.services = append(p.services, sv)
+	}
+	teamsOf := func(p *policyData) []Ref {
+		seen := map[string]bool{}
+		var out []Ref
+		for _, sv := range p.services {
+			for _, r := range svcTeams[sv.ID] {
+				if !seen[r.ID] {
+					seen[r.ID] = true
+					out = append(out, r)
+				}
+			}
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].Summary < out[j].Summary })
+		return out
+	}
+	teamNames := func(p *policyData) string {
+		var n []string
+		for _, r := range teamsOf(p) {
+			n = append(n, r.Summary)
+		}
+		return strings.Join(n, "; ")
+	}
+	mgrsOf := func(refs []Ref) string {
+		seen := map[string]bool{}
+		var out []string
+		for _, r := range refs {
+			for _, e := range teamMgrs[r.ID] {
+				if k := strings.ToLower(e); !seen[k] {
+					seen[k] = true
+					out = append(out, e)
+				}
+			}
+		}
+		sort.Strings(out)
+		return strings.Join(out, "; ")
+	}
+	managers := func(p *policyData) string { return mgrsOf(teamsOf(p)) }
+	svcNames := func(p *policyData) string {
+		var n []string
+		for _, sv := range p.services {
+			n = append(n, sv.Name)
+		}
+		sort.Strings(n)
+		return strings.Join(n, "; ")
+	}
+	// sort policies by team then name so each team's rows sit together
+	sort.Slice(polOrder, func(i, j int) bool {
+		a, b := pols[polOrder[i]], pols[polOrder[j]]
+		if ta, tb := teamNames(a), teamNames(b); ta != tb {
+			return ta < tb
+		}
+		return a.ep.Name < b.ep.Name
+	})
+	logf(fmt.Sprintf("In scope: %d services, %d escalation policies", len(svcTeams), len(polOrder)))
+	inTeams := map[string]bool{}
+	for _, t := range teams {
+		inTeams[t.ID] = true
+	}
+	var extraPols []string // assigned to a team but not used by any in-scope service
+	for _, ep := range eps {
+		for _, tr := range ep.Teams {
+			if inTeams[tr.ID] {
+				if pols[ep.ID] == nil {
+					pols[ep.ID] = &policyData{ep: ep, users: map[int]map[string]bool{}, l1Sched: map[string]string{}, l1URL: map[string]string{}, schedCov: map[string][]span{}}
+					extraPols = append(extraPols, ep.ID)
+				}
+				break
+			}
+		}
+	}
+
+	// --- on-call data (v3 schedules + direct user targets) ---
+	qStart := seasonStart
+	qRange := span{qStart, targetEnd}
+	for _, p := range pols {
+		for i, r := range p.ep.Rules {
+			lvl := i + 1
+			for _, t := range r.Targets {
+				switch t.Type {
+				case "user_reference":
+					if eligible[t.ID] {
+						addUser(p.users, lvl, t.ID)
+						if lvl == 1 {
+							p.l1 = append(p.l1, qRange)
+						}
+					}
+				case "schedule_v3_reference":
+					if lvl == 1 {
+						p.l1Sched[t.ID] = t.Summary
+						p.l1URL[t.ID] = t.HTMLURL
+					}
+				}
+			}
+		}
+	}
+	logf(fmt.Sprintf("Loading on-call data %s → %s …", fmtT(qStart), fmtT(targetEnd)))
+	ids := append(append([]string(nil), polOrder...), extraPols...)
+	var batches [][]string
+	for len(ids) > 0 {
+		n := 20
+		if len(ids) < n {
+			n = len(ids)
+		}
+		batches = append(batches, ids[:n])
+		ids = ids[n:]
+	}
+	var oncalls []Oncall
+	for _, b := range batches {
+		wg.Add(1)
+		go func(b []string) {
+			defer wg.Done()
+			qq := url.Values{"escalation_policy_ids[]": b, "since": {qStart.UTC().Format(time.RFC3339)}, "until": {targetEnd.UTC().Format(time.RFC3339)}}
+			o, e := fetchAll[Oncall](ctx, c, "/oncalls", qq, "oncalls")
+			mu.Lock()
+			defer mu.Unlock()
+			if e != nil && firstErr == nil {
+				firstErr = e
+			}
+			oncalls = append(oncalls, o...)
+		}(b)
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	logf(fmt.Sprintf("  %d on-call entries", len(oncalls)))
+	for _, o := range oncalls {
+		p := pols[o.EscalationPolicy.ID]
+		if p == nil || !eligible[o.User.ID] {
+			continue
+		}
+		if o.Schedule != nil && o.Schedule.Type != "schedule_v3_reference" {
+			continue // v3 schedules only
+		}
+		sp := span{qRange.s, qRange.e}
+		if o.Start != nil {
+			sp.s = *o.Start
+		}
+		if o.End != nil {
+			sp.e = *o.End
+		}
+		if !sp.e.After(qRange.s) || !sp.s.Before(qRange.e) {
+			continue
+		}
+		addUser(p.users, o.Level, o.User.ID)
+		if o.Level == 1 {
+			p.l1 = append(p.l1, sp)
+			if o.Schedule != nil {
+				if _, ok := p.l1Sched[o.Schedule.ID]; !ok {
+					p.l1Sched[o.Schedule.ID] = o.Schedule.Summary
+					p.l1URL[o.Schedule.ID] = o.Schedule.HTMLURL
+				}
+			}
+		}
+	}
+	for _, p := range pols {
+		p.l1 = mergeSpans(clip(p.l1, qRange))
+	}
+
+	fmtGaps := func(g []span) string {
+		const maxShown = 40
+		var parts []string
+		for i, x := range g {
+			if i == maxShown {
+				parts = append(parts, fmt.Sprintf("… and %d more", len(g)-maxShown))
+				break
+			}
+			a, b := x.s.In(loc), x.e.In(loc)
+			if a.YearDay() == b.YearDay() && a.Year() == b.Year() {
+				parts = append(parts, a.Format("01-02-2006 15:04")+" – "+b.Format("15:04"))
+			} else {
+				parts = append(parts, a.Format("01-02-2006 15:04")+" – "+b.Format("01-02-2006 15:04"))
+			}
+		}
+		return strings.Join(parts, "; ")
+	}
+	gapCol := "Gaps (" + s.TimeZone + ")"
+
+	// redundancy applies the Escalation Redundancy rule to one policy.
+	redundancy := func(p *policyData) (ok bool, uniqN, lvls int, reason string) {
+		uniq := map[string]bool{}
+		for _, us := range p.users {
+			if len(us) > 0 {
+				lvls++
+			}
+			for u := range us {
+				uniq[u] = true
+			}
+		}
+		uniqN = len(uniq)
+		switch {
+		case uniqN >= 2 && lvls >= 2:
+			ok = true
+		case uniqN == 0:
+			reason = "No eligible users on any level: add at least 2 different users across 2 escalation levels"
+		case uniqN == 1:
+			reason = "Only 1 unique eligible user: add a second person"
+		default:
+			reason = "All eligible users are on a single escalation level: add a second level"
+		}
+		return
+	}
+
+	// --- Metric 2: Escalation redundancy (by policy) ---
+	er := Table{Name: "Policies not passing", Columns: []string{"Policy", "URL", "Services", "Teams", "Unique eligible users", "Levels with an eligible user", "Reason", "Manager emails"}}
+	erPass := 0
+	for _, id := range polOrder {
+		p := pols[id]
+		ok, uniqN, lvls, reason := redundancy(p)
+		if ok {
+			erPass++
+			continue
+		}
+		er.Rows = append(er.Rows, []any{p.ep.Name, p.ep.HTMLURL, svcNames(p), teamNames(p), uniqN, lvls, reason, managers(p)})
+	}
+	m2 := Metric{Key: "escalation", Name: "Escalation Redundancy",
+		Definition: "Escalation policies with at least 2 unique eligible users spanning at least 2 escalation levels (direct targets plus users on call at each level during the window).",
+		Num:        float64(erPass), Den: float64(len(polOrder)), Unit: "policies", Tables: []Table{er}}
+
+	// --- Metric 3: Holiday coverage (hours, policy × window) ---
+	hp := Table{Name: "Holiday windows below 100%", Columns: []string{"Policy", "URL", "Services", "Service count", "Teams", "Window", "Required hours", "Staffed hours", "Coverage %", gapCol, "Manager emails"}}
+	var reqH, staffH, seasonReq, seasonStaff float64
+	season := span{seasonStart, targetEnd}
+	for _, id := range polOrder {
+		p := pols[id]
+		n := float64(len(p.services)) // every in-scope service on the policy needs the coverage
+		seasonReq += n * hoursOf([]span{season})
+		seasonStaff += n * hoursOf(clip(p.l1, season))
+		for _, w := range wins {
+			r := n * hoursOf([]span{w.span})
+			st := n * hoursOf(clip(p.l1, w.span))
+			reqH += r
+			staffH += st
+			if st < r-0.001 {
+				hp.Rows = append(hp.Rows, []any{p.ep.Name, p.ep.HTMLURL, svcNames(p), len(p.services), teamNames(p), w.Name, round1(r), round1(st), round1(pctOf(st, r)), fmtGaps(gaps(w.span, p.l1)), managers(p)})
+			}
+		}
+	}
+	m3 := Metric{Key: "holiday", Name: "Holiday Coverage",
+		Definition: "Level-1 on-call hours staffed ÷ required hours inside the holiday windows, summed over policy × window pairs and weighted by the number of in-scope services on each policy (required = services × holiday hours). Deleted, missing or excluded-role users never count.",
+		Num:        round1(staffH), Den: round1(reqH), Unit: "hours",
+		Note:   fmt.Sprintf("Whole season %s to %s: %.1f%% covered", seasonStart.Format(dateLayout), targetEnd.Add(-time.Second).Format(dateLayout), pctOf(seasonStaff, seasonReq)),
+		Tables: []Table{hp}}
+
+	// --- Metric 4: Schedule completeness (hours, by policy) ---
+	req := span{seasonStart, targetEnd}
+	reqHours := hoursOf([]span{req})
+	sp := Table{Name: "Policies with level-1 coverage below 100%", Columns: []string{"Policy", "URL", "Services", "Service count", "Teams", "Level-1 v3 schedules", "Required hours", "Covered hours", "Coverage %", gapCol, "Manager emails"}}
+	var covAll, reqAll float64
+	for _, id := range polOrder {
+		p := pols[id]
+		n := float64(len(p.services)) // every in-scope service on the policy needs the coverage
+		cov := hoursOf(clip(p.l1, req))
+		reqAll += n * reqHours
+		covAll += n * cov
+		if cov >= reqHours-0.001 {
+			continue
+		}
+		var sids []string
+		for id := range p.l1Sched {
+			sids = append(sids, id)
+		}
+		sort.Slice(sids, func(i, j int) bool {
+			if p.l1Sched[sids[i]] != p.l1Sched[sids[j]] {
+				return p.l1Sched[sids[i]] < p.l1Sched[sids[j]]
+			}
+			return sids[i] < sids[j]
+		})
+		var sn, su []string
+		for _, id := range sids {
+			sn = append(sn, p.l1Sched[id])
+			if u := p.l1URL[id]; u != "" {
+				su = append(su, u)
+			}
+		}
+		sched := strings.Join(sn, "; ")
+		if sched == "" {
+			sched = "(none: no v3 schedule or user at level 1)"
+		}
+		sp.Rows = append(sp.Rows, []any{p.ep.Name, strings.Join(su, "; "), svcNames(p), len(p.services), teamNames(p), sched, round1(n * reqHours), round1(n * cov), round1(pctOf(cov, reqHours)), fmtGaps(gaps(req, p.l1)), managers(p)})
+	}
+	m4 := Metric{Key: "completeness", Name: "Schedule Completeness",
+		Definition: "Covered ÷ required level-1 on-call hours (an active, non-deleted eligible user on call at level 1), from the season start through the target date, summed over in-scope policies and weighted by the number of in-scope services on each policy (required = services × hours in window). v3 schedules only.",
+		Num:        round1(covAll), Den: round1(reqAll), Unit: "hours",
+		Note:   fmt.Sprintf("Required window %s → %s", fmtT(req.s), fmtT(req.e)),
+		Tables: []Table{sp}}
+
+	// --- Team readiness (pass/fail overall, composite score per team) ---
+	capNames := func(n []string, max int) string {
+		sort.Strings(n)
+		if len(n) > max {
+			return strings.Join(n[:max], ", ") + fmt.Sprintf(" and %d more", len(n)-max)
+		}
+		return strings.Join(n, ", ")
+	}
+	type teamRow struct {
+		score float64
+		name  string
+		row   []any
+	}
+	var trows []teamRow
+	for i, t := range teams {
+		resp, mgr := 0, 0
+		teamMember := map[string]bool{}
+		var mgrEmails []string
+		for _, m := range members[i] {
+			if !eligible[m.User.ID] || m.Role == "observer" {
+				continue
+			}
+			resp++
+			teamMember[m.User.ID] = true
+			if m.Role == "manager" {
+				mgr++
+			}
+		}
+		for _, e := range teamMgrs[t.ID] {
+			mgrEmails = append(mgrEmails, e)
+		}
+		sort.Strings(mgrEmails)
+		// staffing: at least 2 responders (managers count) and at least 1 manager
+		staff := (math.Min(float64(resp), 2)/2 + math.Min(float64(mgr), 1)) / 2 * 100
+		var sMiss []string
+		if resp < 2 {
+			sMiss = append(sMiss, fmt.Sprintf("needs %d more responder(s) (has %d of 2; managers count)", 2-resp, resp))
+		}
+		if mgr < 1 {
+			sMiss = append(sMiss, "no manager (add a user with the team role of manager)")
+		}
+		// escalation policies assigned to the team
+		var tp []*policyData
+		for _, ep := range eps {
+			for _, tr := range ep.Teams {
+				if tr.ID == t.ID {
+					tp = append(tp, pols[ep.ID])
+					break
+				}
+			}
+		}
+		passN := 0
+		var eMiss []string
+		assigned := map[string]bool{}
+		for _, p := range tp {
+			if ok, _, _, reason := redundancy(p); ok {
+				passN++
+			} else {
+				eMiss = append(eMiss, p.ep.Name+" ("+reason+")")
+			}
+			for _, us := range p.users {
+				for u := range us {
+					if teamMember[u] {
+						assigned[u] = true
+					}
+				}
+			}
+		}
+		esc := 0.0
+		eText := ""
+		if len(tp) == 0 {
+			eText = "no escalation policy is assigned to this team"
+		} else {
+			esc = float64(passN) / float64(len(tp)) * 100
+			if len(eMiss) > 0 {
+				sort.Strings(eMiss)
+				if len(eMiss) > 3 {
+					eMiss = append(eMiss[:3], fmt.Sprintf("and %d more", len(eMiss)-3))
+				}
+				eText = fmt.Sprintf("%d of %d policies fail: %s", len(tp)-passN, len(tp), strings.Join(eMiss, "; "))
+			}
+		}
+		// notification preferences of team members on the team's policies
+		notif := 0.0
+		nText := ""
+		if len(assigned) == 0 {
+			nText = "no team member is assigned to one of the team's escalation policies"
+		} else {
+			var notReady []string
+			for u := range assigned {
+				if len(qualifying(userByID[u])) == 0 {
+					notReady = append(notReady, userByID[u].Name)
+				}
+			}
+			notif = float64(len(assigned)-len(notReady)) / float64(len(assigned)) * 100
+			if len(notReady) > 0 {
+				nText = fmt.Sprintf("%d of %d assigned members lack a high-urgency SMS/phone/push rule: %s", len(notReady), len(assigned), capNames(notReady, 5))
+			}
+		}
+		composite := (staff + esc + notif) / 3
+		if staff >= 99.99 && esc >= 99.99 && notif >= 99.99 {
+			continue
+		}
+		trows = append(trows, teamRow{composite, t.Name, []any{t.Name, t.HTMLURL, round1(composite), round1(staff), strings.Join(sMiss, "; "), round1(esc), eText, round1(notif), nText, strings.Join(mgrEmails, "; ")}})
+	}
+	sort.Slice(trows, func(i, j int) bool {
+		if trows[i].score != trows[j].score {
+			return trows[i].score < trows[j].score
+		}
+		return trows[i].name < trows[j].name
+	})
+	tt := Table{Name: "Teams not fully ready", Columns: []string{"Team", "URL", "Team readiness %", "Staffing %", "Staffing: what's missing", "Escalation policies %", "Escalation policies: what's missing", "Notifications %", "Notifications: what's missing", "Manager emails"}}
+	for _, r := range trows {
+		tt.Rows = append(tt.Rows, r.row)
+	}
+	m6 := Metric{Key: "team", Name: "Team Readiness", PassFail: true,
+		Definition: "Pass only when every team is 100% ready. A team is ready when it has at least 2 responders (managers count) and at least 1 manager, every escalation policy assigned to the team passes the Escalation Redundancy check, and every team member on those policies has a high-urgency SMS/phone/push notification rule. Team score = average of the three parts.",
+		Num:        float64(len(teams) - len(trows)), Den: float64(len(teams)), Unit: "teams fully ready", Tables: []Table{tt}}
+
+	// --- Services needing attention (informational) ---
+	sv := Table{Name: "Services needing attention", Columns: []string{"Service", "URL", "Teams", "Escalation policy", "Issues", "Manager emails"}}
+	var inScope []Service
+	for _, s := range allSvcs {
+		if _, ok := svcTeams[s.ID]; ok {
+			inScope = append(inScope, s)
+		}
+	}
+	type svcRow struct {
+		team, name string
+		row        []any
+	}
+	var srows []svcRow
+	for _, s := range inScope {
+		var issues []string
+		tr := svcTeams[s.ID]
+		if len(tr) == 0 {
+			issues = append(issues, "No team assigned: add a team")
+		}
+		epName := s.EscalationPolicy.Summary
+		if s.EscalationPolicy.ID == "" {
+			issues = append(issues, "No escalation policy: assign one")
+			epName = ""
+		} else if ep, ok := epByID[s.EscalationPolicy.ID]; !ok {
+			issues = append(issues, "Escalation policy could not be found")
+		} else {
+			epName = ep.Name
+			if len(ep.Rules) == 0 {
+				issues = append(issues, "Escalation policy has no levels: add at least one")
+			}
+			for i, r := range ep.Rules {
+				if len(r.Targets) == 0 {
+					issues = append(issues, fmt.Sprintf("Escalation policy level %d has no targets", i+1))
+				}
+			}
+		}
+		if s.Status == "disabled" {
+			issues = append(issues, "Service is disabled")
+		}
+		if len(issues) == 0 {
+			continue
+		}
+		var tn []string
+		for _, r := range tr {
+			tn = append(tn, r.Summary)
+		}
+		sort.Strings(tn)
+		t := strings.Join(tn, "; ")
+		srows = append(srows, svcRow{t, s.Name, []any{s.Name, s.HTMLURL, t, epName, strings.Join(issues, "; "), mgrsOf(tr)}})
+	}
+	sort.Slice(srows, func(i, j int) bool {
+		if srows[i].team != srows[j].team {
+			return srows[i].team < srows[j].team
+		}
+		return srows[i].name < srows[j].name
+	})
+	for _, r := range srows {
+		sv.Rows = append(sv.Rows, r.row)
+	}
+	m5 := Metric{Key: "services", Name: "Services", Info: true,
+		Definition: "In-scope services needing attention: no team, no escalation policy (or one with empty levels), or disabled.",
+		Num:        float64(len(srows)), Den: float64(len(inScope)), Unit: "services need attention", Tables: []Table{sv}}
+
+	rep := &Report{
+		GeneratedAt: now.Format("01-02-2006 15:04 MST"), TimeZone: s.TimeZone,
+		Window:   fmt.Sprintf("%s → %s", fmtT(seasonStart), fmtT(targetEnd)),
+		RedBelow: s.RedBelow, AmberBelow: s.AmberBelow,
+		Counts: []string{
+			fmt.Sprintf("%d users loaded, %d responders in scope", len(allUsers), len(respIDs)),
+			fmt.Sprintf("%d teams in scope, %d services in scope, %d policies", len(teams), len(svcTeams), len(polOrder)),
+			fmt.Sprintf("Excluded: %d users, %d teams, %d services; team include list: %d", len(exUsers), len(s.ExcludedTeams), len(exSvcs), len(s.IncludedTeams)),
+		},
+	}
+	for _, m := range []Metric{m1, m2, m3, m4, m6, m5} {
+		m.Pct = round1(pctOf(m.Num, m.Den))
+		m.Status = statusOf(s, pctOf(m.Num, m.Den), m.Den)
+		if m.Info {
+			m.Status = "info"
+		}
+		if m.PassFail {
+			m.Status = "fail"
+			if m.Den > 0 && m.Num == m.Den {
+				m.Status = "pass"
+			}
+		}
+		rep.Metrics = append(rep.Metrics, m)
+	}
+	logf("Done.")
+	return rep, nil
+}
+
+func addUser(m map[int]map[string]bool, lvl int, id string) {
+	if m[lvl] == nil {
+		m[lvl] = map[string]bool{}
+	}
+	m[lvl][id] = true
+}
