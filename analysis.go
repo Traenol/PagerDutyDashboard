@@ -291,6 +291,22 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 		}
 	}
 
+	// ServiceNow manager list, when present, replaces the PagerDuty team-role managers
+	if sn, found, path, err := loadManagerList(exUsers); err != nil {
+		return nil, err
+	} else if found {
+		teamMgrs = sn
+		missing := 0
+		for _, t := range teams {
+			if len(sn[t.ID]) == 0 {
+				missing++
+			}
+		}
+		logf(fmt.Sprintf("Manager emails from %s (%d teams listed; %d in-scope teams have no manager there)", path, len(sn), missing))
+	} else {
+		logf("No " + managerListFile + " found: using PagerDuty team-role managers for manager emails")
+	}
+
 	// --- Metric 1: Notification readiness ---
 	qualifying := func(u User) []string {
 		var out []string

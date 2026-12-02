@@ -1,3 +1,4 @@
 .env
 settings.json
 *.exe
+manager_list.csv
