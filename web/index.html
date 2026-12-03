@@ -106,7 +106,7 @@ function render(){
     const rows=t.rows.slice(0,1000);
     return `<h4 style="margin-bottom:0">${esc(t.name)} <small>(${t.rows.length} rows${t.rows.length>1000?', first 1000 shown — full data in the Excel report':''})</small></h4>
     <div class="tw"><table><thead><tr>${t.columns.map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${
-      rows.map(r=>`<tr>${r.map((v,i)=>t.columns[i]==='URL'&&v?`<td>${String(v).split(';').map(u=>u.trim()).filter(u=>/^https:\/\//.test(u)).map((u,k,arr)=>`<a href="${esc(u)}" target="_blank" rel="noopener">Open${arr.length>1?' '+(k+1):''}</a>`).join(' ')}</td>`:`<td>${esc(v)}</td>`).join('')}</tr>`).join('')||`<tr><td colspan="${t.columns.length}" class="muted">No rows</td></tr>`}</tbody></table></div>`}).join('');
+      rows.map(r=>`<tr>${r.map((v,i)=>t.columns[i].endsWith('URL')&&v?`<td>${String(v).split(';').map(u=>u.trim()).filter(u=>/^https:\/\//.test(u)).map((u,k,arr)=>`<a href="${esc(u)}" target="_blank" rel="noopener">Open${arr.length>1?' '+(k+1):''}</a>`).join(' ')}</td>`:`<td>${esc(v)}</td>`).join('')}</tr>`).join('')||`<tr><td colspan="${t.columns.length}" class="muted">No rows</td></tr>`}</tbody></table></div>`}).join('');
   $('detail').classList.remove('hide');
   $('detail').innerHTML=`<h3 style="margin-top:0">${esc(m.name)}</h3><p class="muted">${esc(m.definition)}</p>`+tables+`<p class="muted">${report.counts.map(esc).join(' · ')}</p>`;
   $('dl').disabled=false;

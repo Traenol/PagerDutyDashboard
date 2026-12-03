@@ -82,7 +82,7 @@ func BuildWorkbook(r *Report) ([]byte, error) {
 		for ri, rr := range t.Rows {
 			for i, v := range rr {
 				set(sh, i+1, ri+2, v)
-				if t.Columns[i] == "URL" {
+				if strings.HasSuffix(t.Columns[i], "URL") {
 					if u, ok := v.(string); ok && strings.HasPrefix(u, "https://") && !strings.Contains(u, ";") {
 						cell, _ := excelize.CoordinatesToCellName(i+1, ri+2)
 						_ = f.SetCellHyperLink(sh, cell, u, "External")
@@ -96,7 +96,7 @@ func BuildWorkbook(r *Report) ([]byte, error) {
 			n, _ := excelize.ColumnNumberToName(i + 1)
 			w := 22.0
 			switch {
-			case c == "Reason" || strings.HasSuffix(c, "what's missing") || c == "Issues" || c == "URL" || strings.HasPrefix(c, "Gaps") || c == "Manager emails" || c == "Services" || c == "Teams" || c == "Level-1 v3 schedules":
+			case c == "Reason" || strings.HasSuffix(c, "what's missing") || c == "Issues" || strings.HasSuffix(c, "URL") || strings.HasPrefix(c, "Gaps") || c == "Manager emails" || c == "Services" || c == "Teams" || c == "Level-1 v3 schedules":
 				w = 45
 			case c == "Policy":
 				w = 36

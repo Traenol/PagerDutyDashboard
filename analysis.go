@@ -658,7 +658,7 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 	// --- Metric 4: Schedule completeness (hours, by policy) ---
 	req := span{seasonStart, targetEnd}
 	reqHours := hoursOf([]span{req})
-	sp := Table{Name: "Policies with level-1 coverage below 100%", Columns: []string{"Policy", "URL", "Services", "Service count", "Teams", "Level-1 v3 schedules", "Required hours", "Covered hours", "Coverage %", gapCol, "Manager emails"}}
+	sp := Table{Name: "Policies with level-1 coverage below 100%", Columns: []string{"Policy", "Schedule URL", "Escalation Policy URL", "Services", "Service count", "Teams", "Level-1 v3 schedules", "Required hours", "Covered hours", "Coverage %", gapCol, "Manager emails"}}
 	var covAll, reqAll float64
 	for _, id := range polOrder {
 		p := pols[id]
@@ -690,7 +690,7 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 		if sched == "" {
 			sched = "(none: no v3 schedule or user at level 1)"
 		}
-		sp.Rows = append(sp.Rows, []any{p.ep.Name, strings.Join(su, "; "), svcNames(p), len(p.services), teamNames(p), sched, round1(n * reqHours), round1(n * cov), round1(pctOf(cov, reqHours)), fmtGaps(gaps(req, p.l1)), managers(p)})
+		sp.Rows = append(sp.Rows, []any{p.ep.Name, strings.Join(su, "; "), p.ep.HTMLURL, svcNames(p), len(p.services), teamNames(p), sched, round1(n * reqHours), round1(n * cov), round1(pctOf(cov, reqHours)), fmtGaps(gaps(req, p.l1)), managers(p)})
 	}
 	m4 := Metric{Key: "completeness", Name: "Schedule Completeness",
 		Definition: "Covered ÷ required level-1 on-call hours (an active, non-deleted eligible user on call at level 1), from the season start through the target date, summed over in-scope policies and weighted by the number of in-scope services on each policy (required = services × hours in window). v3 schedules only.",
