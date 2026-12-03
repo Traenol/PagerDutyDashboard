@@ -1,0 +1,241 @@
+// Responder Drill and Audit Log pages. Uses $, H and esc from index.html.
+(() => {
+  let st = null, viewId = '', dry = false, shown = '', busy = false, timer = null, skew = 0, teamsLoaded = false;
+
+  const when = t => t ? new Date(t).toLocaleString() : '';
+  const mins = s => s == null ? 'n/a' : (s / 60).toFixed(1) + ' min';
+  const pct = v => v == null ? 'n/a' : v.toFixed(1) + '%';
+  const link = (u, text) => /^https:\/\//.test(u || '') ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(text)}</a>` : esc(text);
+  const table = (cols, rows, empty) => `<div class="tw"><table><thead><tr>${cols.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${
+    rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${cols.length}" class="muted">${esc(empty || 'None')}</td></tr>`}</tbody></table></div>`;
+  const btn = (id, text, cls, off) => `<button class="${cls || 'sec'}" data-act="${id}" ${off ? 'disabled' : ''}>${esc(text)}</button>`;
+  const fail = msg => { $('d-err').textContent = msg || ''; if (msg) $('d-err').scrollIntoView({ block: 'nearest' }); };
+
+  // ask shows a modal and resolves to the value of the button pressed ('' if dismissed).
+  function ask(title, html, choices) {
+    const dlg = $('d-dialog');
+    dlg.innerHTML = `<form method="dialog"><h3>${esc(title)}</h3>${html}<p>${choices.map(([v, t, c]) => `<button class="${c || 'sec'}" value="${v}">${esc(t)}</button>`).join(' ')} <button class="sec" value="">Close</button></p></form>`;
+    dlg.returnValue = '';
+    dlg.showModal();
+    return new Promise(done => dlg.addEventListener('close', () => done(dlg.returnValue), { once: true }));
+  }
+
+  async function call(path, body) {
+    busy = true; shown = ''; render(); fail('');
+    try {
+      const r = await fetch('/api/drill/' + path, { method: 'POST', headers: H, body: JSON.stringify(body || {}) });
+      const d = await r.json();
+      if (!r.ok) { fail(d.error || 'failed (' + r.status + ')'); return null; }
+      return d;
+    } catch (e) {
+      fail('Could not reach the program (is it still running?)'); return null;
+    } finally {
+      busy = false; shown = ''; await refresh();
+    }
+  }
+
+  async function refresh() {
+    clearTimeout(timer);
+    try {
+      const r = await fetch(`/api/drill/state?id=${encodeURIComponent(viewId)}${dry ? '&dry=1' : ''}`);
+      if (!r.ok) throw new Error(await r.text());
+      st = await r.json();
+      skew = new Date(st.now) - Date.now();
+      $('d-offline').textContent = '';
+      render();
+    } catch (e) {
+      $('d-offline').textContent = 'Cannot load the drill state: ' + e.message;
+    }
+    const running = st && st.drill && (st.drill.phases || []).some(p => ['creating', 'waiting', 'reviewing'].includes(p.status));
+    if (!$('v-drill').classList.contains('hide') || running) timer = setTimeout(refresh, running ? 4000 : 15000);
+  }
+
+  // ---- new drill form ----
+  async function loadTeams() {
+    if (teamsLoaded) return;
+    teamsLoaded = true; // reloaded when the tab is opened again
+    const keep = new Set(picked().map(i => i.value));
+    if (!keep.size) $('d-teams').innerHTML = '<span class="muted">Loading teams…</span>';
+    const r = await fetch('/api/drill/teams');
+    const d = await r.json();
+    if (!r.ok) { $('d-teams').innerHTML = `<span class="err">${esc(d.error)}</span>`; return; }
+    $('d-teams').innerHTML = d.map(t => `<label class="check"><input type="checkbox" value="${esc(t.id)}" data-name="${esc(t.name)}"> ${esc(t.name)} <small>${esc(t.id)}</small></label>`).join('') || '<span class="muted">None of the configured team IDs exist.</span>';
+    document.querySelectorAll('#d-teams input').forEach(i => i.checked = keep.has(i.value));
+    preview();
+  }
+
+  const picked = () => [...document.querySelectorAll('#d-teams input:checked')];
+
+  function preview() {
+    const team = picked()[0] ? picked()[0].dataset.name : 'Team name';
+    const name = $('d-template').value.replaceAll('<RunLabel>', $('d-label').value.trim()).replaceAll('<EPName>', 'Example escalation policy').replaceAll('<TeamName>', team).replace(/[\/\\<>&]/g, '-');
+    $('d-preview').textContent = name.trim() ? 'Preview: ' + name : 'The convention is empty.';
+  }
+
+  // ---- drill view ----
+  function render() {
+    if (!st) return;
+    const d = st.drill;
+    const showForm = !st.active_id && !dry;
+    $('d-new').classList.toggle('hide', !showForm);
+    if (showForm && !$('v-drill').classList.contains('hide')) loadTeams();
+
+    const key = JSON.stringify([d, st.active_id, st.history, dry, busy]);
+    if (key !== shown) { // redraw only on change, to keep scroll positions
+      shown = key;
+      const scroll = [...document.querySelectorAll('#d-view .tw')].map(e => e.scrollTop);
+      $('d-view').innerHTML = (st.history.length ? `<p>View drill: <select id="d-hist">${st.history.map(h => `<option value="${esc(h.id)}" ${!dry && d && d.id === h.id ? 'selected' : ''}>${esc(h.id)} — ${esc(h.status)}</option>`).join('')}</select></p>` : '') + (d ? drillHTML(d) : '');
+      document.querySelectorAll('#d-view .tw').forEach((e, i) => e.scrollTop = scroll[i] || 0);
+    }
+    tick();
+  }
+
+  function drillHTML(d) {
+    const phases = d.phases || [];
+    const live = d.id === st.active_id && !dry;
+    const running = phases.find(p => ['creating', 'waiting', 'reviewing'].includes(p.status));
+    const next = phases.find(p => p.status === 'pending');
+    const ran = phases.some(p => p.status !== 'pending');
+    const off = busy || !!d.ending;
+    const status = dry ? 'dry run (nothing was created or saved)' : d.ending ? 'ending…' : d.status;
+
+    let buttons = '';
+    if (dry) buttons = btn('close-dry', 'Close dry run');
+    else if (live) {
+      if (d.status === 'awaiting approval') buttons = btn('approve', 'Approve plan', 'act', off) + btn('regenerate', 'Regenerate', 'sec', off) + (ran ? '' : btn('discard', 'Discard', 'sec', off));
+      if (d.status === 'approved') buttons = btn('start', next ? `Start phase ${next.number}` : 'Start phase', 'act', off || !!running || !next) + btn('replan', 'Re-plan remaining phases', 'sec', off || !!running || !next);
+      if (d.status !== 'planning' && (ran || d.status === 'approved')) buttons += btn('end', 'End drill', 'sec', off);
+    }
+    buttons += btn('x-plan', 'Export plan');
+    if (!dry) buttons += btn('x-report', 'Export report');
+
+    let html = `<div class="box"><h3 style="margin-top:0">Drill ${dry ? 'preview' : esc(d.id)} — ${esc(status)}</h3>
+      <div class="muted">Teams: ${esc((d.config.team_names || []).join(', '))} · Names: <code>${esc(d.config.name_template)}</code> · Run label: ${esc(d.config.run_label || '—')} · From: ${esc(d.config.from_email || '—')}</div>
+      ${d.end_note ? `<div>${esc(d.end_note)}</div>` : ''}${d.error ? `<div class="err">Problem: ${esc(d.error)}</div>` : ''}
+      ${busy ? '<div class="muted">Working…</div>' : ''}<p class="btns">${buttons}</p></div>`;
+    if (running) html += runningHTML(d, running);
+    if (!dry) html += reportHTML(d);
+    html += planHTML(d);
+    return html;
+  }
+
+  function runningHTML(d, p) {
+    const items = p.items || [];
+    return `<div class="box"><h3 style="margin-top:0">Phase ${p.number} — ${esc(p.status)}</h3>
+      <p>${items.length} escalation policies selected · ${items.filter(i => i.incident_id).length} incidents created ·
+      ${p.status === 'waiting' ? `<b id="d-clock" data-due="${esc(p.review_due_at)}"></b> until review (${esc(when(p.review_due_at))})` : p.status === 'reviewing' ? 'review in progress' : 'creating services and incidents'}</p>
+      ${table(['Escalation policy', 'Team', 'Service', 'Incident', 'Status', 'Problems'], items.map(i => [esc(i.ep_name), esc(i.team_name),
+        link(i.service_url, i.service_id ? i.service_name : '—'), link(i.incident_url, i.incident_id || '—'), esc(i.incident_status || '—'),
+        `<span class="err">${esc([i.create_error, i.gather_error, i.resolve_error, i.cleanup_error].filter(Boolean).join('; '))}</span>`]))}</div>`;
+  }
+
+  function reportHTML(d) {
+    const r = d.report;
+    const phaseList = table(['Phase', 'Status', 'EPs', 'Incidents', 'Started', 'Ended'], (d.phases || []).map(p => [p.number, esc(p.status), p.ep_ids.length, (p.items || []).filter(i => i.incident_id).length, esc(when(p.started_at)), esc(when(p.ended_at))]), 'No phases');
+    if (!r) return `<div class="box">${phaseList}</div>`;
+    const o = r.overall;
+    const grade = v => v == null ? 'na' : v < r.red_below ? 'red' : v < r.amber_below ? 'amber' : 'green';
+    const card = (cls, name, value, detail) => `<div class="card static ${cls}"><div class="n">${esc(name)}</div><div class="p">${esc(value)}</div><div class="d">${esc(detail)}</div></div>`;
+    const chip = v => `<span class="chip ${grade(v)}">${esc(pct(v))}</span>`;
+    const count = n => `<span class="chip ${n ? 'red' : 'green'}">${n}</span>`;
+    return `<div class="muted">Report saved ${esc(when(r.generated_at))} · metrics cover reviewed phases · Red < ${r.red_below}%, Amber < ${r.amber_below}%</div>
+      <div class="cards">${card(grade(o.pct_acked), 'Incidents acknowledged', pct(o.pct_acked), `${o.acknowledged} of ${o.reviewed} reviewed incidents`)}
+      ${card(grade(o.pct_resolved), 'Resolved by responders', pct(o.pct_resolved), `${o.resolved} of ${o.reviewed} reviewed incidents`)}
+      ${card('', 'MTTA', mins(o.mtta_seconds), 'acknowledged incidents only')}
+      ${card('', 'Responders notified', o.responders, `${o.ackers} acknowledged at least one`)}
+      ${card(o.failed_eps ? 'red' : 'green', 'Failed EPs', o.failed_eps, `${r.eps_run} EPs run in ${r.phases_run} phases`)}
+      ${card(r.cleanup_failures ? 'red' : 'green', 'Cleanup failures', r.cleanup_failures, `${o.incidents} incidents created`)}</div>
+      <div class="box"><p class="muted" style="margin-top:0">Notifications ${r.notifications} (${Object.entries(r.by_type).map(([k, v]) => `${esc(k)} ${v}`).join(', ')})</p>
+      <h4>Teams</h4>${table(['Team', 'Incidents', 'MTTA', 'Responders notified', 'Acknowledgers', '% acknowledged', '% resolved', 'Failed EPs', 'Failure reasons'],
+        r.teams.map(t => [esc(t.team), t.incidents, esc(mins(t.mtta_seconds)), t.responders, t.ackers, chip(t.pct_acked), chip(t.pct_resolved), count(t.failed_eps), t.fail_reasons.map(esc).join('<br>')]))}
+      <h4>Phases</h4>${phaseList}
+      <h4>Failures</h4>${table(['Kind', 'Phase', 'Team', 'Escalation policy', 'Service ID', 'Service', 'Error'],
+        r.failures.map(f => [esc(f.kind), f.phase || 'plan', esc(f.team), esc(f.ep), esc(f.service_id), esc(f.service_name), `<span class="err">${esc(f.error)}</span>`]))}</div>`;
+  }
+
+  function planHTML(d) {
+    const eps = [...(d.plan.eps || [])].sort((a, b) => a.phase - b.phase || a.name.localeCompare(b.name));
+    if (!eps.length) return '';
+    const failed = eps.filter(e => e.fail_reason);
+    const phases = d.phases || [];
+    return `<div class="box"><h3 style="margin-top:0">Drill plan</h3>
+      <p>${phases.length} phases: ${phases.map(p => `phase ${p.number} has ${p.ep_ids.length}`).join(', ') || 'none'} · ${failed.length} failed EPs · seed ${esc(d.plan.seed)}${d.plan.approved_at ? ' · approved ' + esc(when(d.plan.approved_at)) : ''}</p>
+      ${(d.plan.notes || []).length ? `<h4>Why some phases are short</h4><div class="tw">${d.plan.notes.map(n => `<div>${esc(n)}</div>`).join('')}</div>` : ''}
+      <h4>Failed escalation policies</h4>${table(['Escalation policy', 'Team', 'Reason'], failed.map(e => [link(e.url, e.name), esc(e.team_name), esc(e.fail_reason)]))}
+      <h4>All escalation policies</h4>${table(['Phase', 'Escalation policy', 'Team', 'Service to be created', 'Users who could be paged'],
+        eps.map(e => [e.fail_reason ? '<span class="err">failed</span>' : e.phase, link(e.url, e.name), esc(e.team_name), esc(e.fail_reason ? '' : e.service_name), esc((e.users || []).map(u => u.name).join(', '))]))}</div>`;
+  }
+
+  function tick() {
+    const c = $('d-clock');
+    if (!c) return;
+    const left = Math.max(0, Math.round((new Date(c.dataset.due) - Date.now() - skew) / 1000));
+    c.textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+  }
+  setInterval(tick, 1000);
+
+  // ---- actions ----
+  async function startPhase(remove) {
+    const res = await call('start', { remove: remove || [] });
+    if (!res || !res.problems || !res.problems.length) return;
+    const choice = await ask('Phase not started — nothing was created',
+      `<p>On-call assignments changed since the plan was made:</p><ul>${res.problems.map(p => `<li><b>${esc(p.ep_name)}</b>: ${esc(p.reason)} — ${esc(p.detail)}</li>`).join('')}</ul>`,
+      [['remove', 'Remove these EPs (counted as failed) and run the rest', 'act'], ['replan', 'Re-plan remaining phases']]);
+    if (choice === 'remove') startPhase(res.problems.map(p => p.ep_id));
+    if (choice === 'replan') call('replan');
+  }
+
+  const actions = {
+    async approve(d) {
+      const c = await ask('Approve this drill plan?', `<p><b>This drill sends real pages to real people.</b></p><ul><li>Teams: ${esc(d.config.team_names.join(', '))}</li>
+        <li>Naming convention: <code>${esc(d.config.name_template)}</code></li><li>Phases: ${d.phases.length}</li></ul><p>Phase membership is locked once approved.</p>`, [['yes', 'Approve: real pages will go out', 'act']]);
+      if (c === 'yes') call('approve', { seed: d.plan.seed, confirm: true });
+    },
+    regenerate() { call('regenerate'); },
+    async discard() { if (await ask('Discard this drill?', '<p>Nothing has been run.</p>', [['yes', 'Discard', 'act']]) === 'yes') call('discard'); },
+    async start(d) {
+      const p = d.phases.find(p => p.status === 'pending');
+      if (await ask(`Start phase ${p.number}?`, `<p><b>${p.ep_ids.length} escalation policies will be paged now.</b></p>`, [['yes', 'Start and page', 'act']]) === 'yes') startPhase();
+    },
+    async replan() { if (await ask('Re-plan remaining phases?', '<p>All unrun escalation policies are planned again and the plan must be approved again.</p>', [['yes', 'Re-plan', 'act']]) === 'yes') call('replan'); },
+    async end(d) {
+      const running = d.phases.find(p => ['creating', 'waiting', 'reviewing'].includes(p.status));
+      const choices = !running ? [['review', 'End drill', 'act']]
+        : running.status === 'reviewing' ? [['review', 'Finish the review, then end', 'act']]
+        : [['review', 'Run review and cleanup now, then end', 'act'], ['cancel', 'Cancel: resolve incidents and remove services']];
+      const mode = await ask('End this drill?', '<p>The drill becomes read-only and unused escalation policies are not run.</p>', choices);
+      if (mode) call('end', { mode });
+    },
+    'close-dry'() { dry = false; shown = ''; refresh(); },
+    'x-plan'(d) { location.href = `/api/drill/plan.xlsx?id=${encodeURIComponent(d.id)}${dry ? '&dry=1' : ''}`; },
+    'x-report'(d) { location.href = `/api/drill/report.xlsx?id=${encodeURIComponent(d.id)}`; },
+  };
+
+  $('d-view').addEventListener('click', e => { const a = e.target.dataset.act; if (a && st.drill) actions[a](st.drill); });
+  $('d-view').addEventListener('change', e => { if (e.target.id === 'd-hist') { viewId = e.target.value; dry = false; shown = ''; refresh(); } });
+
+  $('d-new').addEventListener('input', preview);
+  $('d-generate').onclick = async () => {
+    const isDry = $('d-dry').checked;
+    $('d-generate').disabled = true; $('d-generate').textContent = 'Generating plan…';
+    const ok = await call('plan', { team_ids: picked().map(i => i.value), name_template: $('d-template').value, run_label: $('d-label').value, from_email: $('d-from').value, dry_run: isDry });
+    $('d-generate').disabled = false; $('d-generate').textContent = 'Generate plan';
+    if (ok) { dry = isDry; viewId = ''; shown = ''; refresh(); }
+  };
+
+  // ---- audit log ----
+  async function audit() {
+    const r = await fetch('/api/audit'), d = await r.json();
+    if (!r.ok) { $('a-view').innerHTML = `<p class="err">${esc(d.error)}</p>`; return; }
+    $('a-view').innerHTML = `<p class="muted">${d.length} entries, newest first${d.length > 1000 ? ' (first 1000 shown; the export has all)' : ''}</p>` +
+      table(['Time', 'Actor', 'Action', 'Drill', 'Phase', 'Target', 'Result', 'Detail'], d.slice(-1000).reverse().map(a => [esc(when(a.time)), esc(a.actor), esc(a.action), esc(a.drill), a.phase || '', esc(a.target),
+        `<span class="${a.result === 'ok' ? '' : 'err'}">${esc(a.result)}</span>`, esc(a.detail)]), 'Nothing logged yet');
+  }
+  $('a-refresh').onclick = audit;
+  $('a-export').onclick = () => { location.href = '/api/audit.xlsx'; };
+
+  document.addEventListener('tabchange', e => {
+    if (e.detail === 'drill') { shown = ''; teamsLoaded = false; refresh(); }
+    if (e.detail === 'audit') audit();
+  });
+})();

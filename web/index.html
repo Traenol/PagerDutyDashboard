@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PagerDuty Readiness</title>
+<title>PagerDuty Dashboards</title>
 <style>
   :root{--bg:#f6f7f9;--card:#fff;--ink:#1d2433;--mute:#667085;--line:#e3e6eb;--accent:#2f5fd0;
     --red:#d92d20;--redbg:#fef3f2;--amber:#b54708;--amberbg:#fffaeb;--green:#067647;--greenbg:#ecfdf3;--na:#667085;--nabg:#f2f4f7}
@@ -31,12 +31,17 @@
   label{display:block;font-weight:600;margin:14px 0 4px} input[type=text],input[type=password],textarea{width:100%;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font:inherit}
   textarea{min-height:90px;font-family:ui-monospace,Consolas,monospace} .row{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
   .err{color:var(--red)} .hide{display:none} small{color:var(--mute)}
+  label.check{font-weight:400;margin:2px 0} #d-teams{max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:6px;padding:8px}
+  .card.static{cursor:default} .chip{display:inline-block;padding:1px 8px;border-radius:10px;font-weight:600;background:var(--nabg);color:var(--na)}
+  .chip.red{background:var(--redbg);color:var(--red)} .chip.amber{background:var(--amberbg);color:var(--amber)} .chip.green{background:var(--greenbg);color:var(--green)}
+  .btns button{margin:0 8px 6px 0} dialog{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:10px;max-width:640px;padding:0 20px}
+  dialog::backdrop{background:rgba(0,0,0,.5)} select{padding:6px;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:6px}
 </style>
 </head>
 <body>
 <header>
   <h1>PagerDuty Dashboards</h1>
-  <nav><button id="t-ready" class="on">Readiness Review</button><button id="t-set">Settings</button></nav>
+  <nav><button id="t-ready" class="on">Readiness Review</button><button id="t-drill">Responder Drill</button><button id="t-audit">Audit Log</button><button id="t-set">Settings</button></nav>
   <span class="sp"></span>
   <button class="act" id="run">Run review</button>
   <button class="sec" id="dl" disabled>Download Report</button>
@@ -49,12 +54,34 @@
   <div class="cards" id="cards"></div>
   <div class="box hide" id="detail"></div>
 </section>
+<section id="v-drill" class="hide">
+  <div id="d-offline" class="err"></div>
+  <div id="d-err" class="err"></div>
+  <div class="box hide" id="d-new">
+    <h3 style="margin-top:0">Start a drill</h3>
+    <label>In-scope teams <small>(from 'Only include these teams' in Settings)</small></label>
+    <div id="d-teams"></div>
+    <div class="row">
+      <div><label for="d-template">Service name convention <small>(&lt;RunLabel&gt;, &lt;EPName&gt;, &lt;TeamName&gt;)</small></label><input type="text" id="d-template" value="DRILL-&lt;RunLabel&gt;-&lt;EPName&gt;"></div>
+      <div><label for="d-label">Run label</label><input type="text" id="d-label"></div>
+      <div><label for="d-from">PagerDuty user email <small>(creates and resolves the incidents)</small></label><input type="text" id="d-from" autocomplete="off"></div>
+    </div>
+    <div class="muted" id="d-preview"></div>
+    <label class="check"><input type="checkbox" id="d-dry" checked> Dry run (show the plan only; no changes in PagerDuty)</label>
+    <p><button class="act" id="d-generate">Generate plan</button></p>
+  </div>
+  <div id="d-view"></div>
+  <dialog id="d-dialog"></dialog>
+</section>
+<section id="v-audit" class="hide">
+  <div class="box"><p class="btns"><button class="sec" id="a-refresh">Refresh</button><button class="sec" id="a-export">Export audit log</button></p><div id="a-view"></div></div>
+</section>
 <section id="v-set" class="hide">
   <div class="box">
     <h3 style="margin-top:0">PagerDuty API key</h3>
     <div class="muted" id="keyinfo"></div>
     <label for="key">Override key (leave blank to keep current / use .env)</label>
-    <input type="password" id="key" autocomplete="off" placeholder="paste a new read-only API key">
+    <input type="password" id="key" autocomplete="off" placeholder="paste a new API key (write access needed for drills)">
     <h3>Exclusions <small>(one PagerDuty ID per line; excluded items are left out of all calculations and exports)</small></h3>
     <label for="it">Only include these teams <small>(optional; if any IDs are listed, every other team is out of scope. Exclusions below still apply)</small></label>
     <textarea id="it"></textarea>
@@ -86,12 +113,14 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 let report=null, selected=0, timer=null;
 
 function tab(name){
-  $('v-ready').classList.toggle('hide',name!=='ready'); $('v-set').classList.toggle('hide',name!=='set');
-  $('t-ready').classList.toggle('on',name==='ready'); $('t-set').classList.toggle('on',name==='set');
+  for(const t of ['ready','drill','audit','set']){$('v-'+t).classList.toggle('hide',name!==t); $('t-'+t).classList.toggle('on',name===t);}
+  for(const id of ['run','dl']) $(id).classList.toggle('hide',name!=='ready');
+  document.dispatchEvent(new CustomEvent('tabchange',{detail:name}));
 }
 // the save status only describes the last save: drop it on tab switches and edits
 const clearSaved=()=>{$('saved').textContent=''};
 $('t-ready').onclick=()=>{clearSaved();tab('ready')}; $('t-set').onclick=()=>{clearSaved();tab('set')};
+$('t-drill').onclick=()=>{clearSaved();tab('drill')}; $('t-audit').onclick=()=>{clearSaved();tab('audit')};
 $('v-set').addEventListener('input',clearSaved);
 
 function render(){
@@ -151,5 +180,6 @@ $('save').onclick=async()=>{
 };
 loadSettings(); poll();
 </script>
+<script src="/drill.js"></script>
 </body>
 </html>

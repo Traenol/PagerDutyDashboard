@@ -10,14 +10,49 @@ import (
 
 var statusFill = map[string]string{"red": "FFC7CE", "amber": "FFEB9C", "green": "C6EFCE", "na": "E7E6E6", "info": "DDEBF7", "pass": "C6EFCE", "fail": "FFC7CE"}
 
+// Shared look of every exported workbook.
+func headStyle(f *excelize.File) (int, error) {
+	return f.NewStyle(&excelize.Style{Font: &excelize.Font{Bold: true, Color: "FFFFFF"}, Fill: excelize.Fill{Type: "pattern", Color: []string{"305496"}, Pattern: 1}})
+}
+
+func titleStyle(f *excelize.File) (int, error) {
+	return f.NewStyle(&excelize.Style{Font: &excelize.Font{Bold: true, Size: 14}})
+}
+
+func wrapStyle(f *excelize.File) (int, error) {
+	return f.NewStyle(&excelize.Style{Alignment: &excelize.Alignment{Vertical: "top", WrapText: true}})
+}
+
+func fillStyles(f *excelize.File) (map[string]int, error) {
+	out := map[string]int{}
+	for k, v := range statusFill {
+		st, err := f.NewStyle(&excelize.Style{Font: &excelize.Font{Bold: true}, Fill: excelize.Fill{Type: "pattern", Color: []string{v}, Pattern: 1},
+			Alignment: &excelize.Alignment{Vertical: "top", WrapText: true}})
+		if err != nil {
+			return nil, err
+		}
+		out[k] = st
+	}
+	return out, nil
+}
+
+// withReviewColumns appends the manual review columns without changing t.
+func withReviewColumns(t Table) Table {
+	out := Table{Name: t.Name, Columns: append(append([]string(nil), t.Columns...), "Review Status", "Review Comments")}
+	for _, r := range t.Rows {
+		out.Rows = append(out.Rows, append(append([]any(nil), r...), "Pending", ""))
+	}
+	return out
+}
+
 func BuildWorkbook(r *Report) ([]byte, error) {
 	f := excelize.NewFile()
 	defer f.Close()
-	head, _ := f.NewStyle(&excelize.Style{Font: &excelize.Font{Bold: true, Color: "FFFFFF"}, Fill: excelize.Fill{Type: "pattern", Color: []string{"305496"}, Pattern: 1}})
-	title, _ := f.NewStyle(&excelize.Style{Font: &excelize.Font{Bold: true, Size: 14}})
-	fills := map[string]int{}
-	for k, v := range statusFill {
-		fills[k], _ = f.NewStyle(&excelize.Style{Font: &excelize.Font{Bold: true}, Fill: excelize.Fill{Type: "pattern", Color: []string{v}, Pattern: 1}})
+	head, _ := headStyle(f)
+	title, _ := titleStyle(f)
+	fills, err := fillStyles(f)
+	if err != nil {
+		return nil, err
 	}
 
 	sum := "Summary"
@@ -70,11 +105,14 @@ func BuildWorkbook(r *Report) ([]byte, error) {
 	_ = f.SetColWidth(sum, "B", "F", 16)
 	_ = f.SetColWidth(sum, "G", "H", 60)
 
-	wrap, _ := f.NewStyle(&excelize.Style{Alignment: &excelize.Alignment{Vertical: "top", WrapText: true}})
+	wrap, _ := wrapStyle(f)
 	for _, m := range r.Metrics {
 		sh := m.Name
 		_, _ = f.NewSheet(sh)
 		t := m.Tables[0]
+		if m.Key == "holiday" || m.Key == "completeness" {
+			t = withReviewColumns(t)
+		}
 		for i, c := range t.Columns {
 			set(sh, i+1, 1, c)
 		}
@@ -96,7 +134,7 @@ func BuildWorkbook(r *Report) ([]byte, error) {
 			n, _ := excelize.ColumnNumberToName(i + 1)
 			w := 22.0
 			switch {
-			case c == "Reason" || strings.HasSuffix(c, "what's missing") || c == "Issues" || strings.HasSuffix(c, "URL") || strings.HasPrefix(c, "Gaps") || c == "Manager emails" || c == "Services" || c == "Teams" || c == "Level-1 v3 schedules":
+			case c == "Review Comments" || c == "Reason" || strings.HasSuffix(c, "what's missing") || c == "Issues" || strings.HasSuffix(c, "URL") || strings.HasPrefix(c, "Gaps") || c == "Manager emails" || c == "Services" || c == "Teams" || c == "Level-1 v3 schedules":
 				w = 45
 			case c == "Policy":
 				w = 36

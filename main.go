@@ -4,12 +4,14 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"os/user"
 	"strings"
 	"sync"
 	"syscall"
@@ -19,6 +21,9 @@ import (
 
 //go:embed web/index.html
 var indexHTML []byte
+
+//go:embed web/drill.js
+var drillJS []byte
 
 type job struct {
 	mu      sync.Mutex
@@ -35,6 +40,7 @@ func (j *job) logf(s string) {
 }
 
 type app struct {
+	drill *Engine
 	store *Store
 	env   map[string]string
 	job   job
@@ -48,6 +54,14 @@ func (a *app) apiKey() string {
 		return k
 	}
 	return a.env["PAGERDUTY_API_KEY"]
+}
+
+// operator names the person using the app, for the audit log.
+func operator() string {
+	if u, err := user.Current(); err == nil && u.Username != "" {
+		return u.Username
+	}
+	return "local user"
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -184,6 +198,13 @@ func (a *app) routes() http.Handler {
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="pagerduty-readiness-%s.xlsx"`, time.Now().Format("2006-01-02")))
 		_, _ = w.Write(b)
 	})
+	mux.HandleFunc("/drill.js", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		_, _ = w.Write(drillJS)
+	})
+	if a.drill != nil {
+		a.drill.register(mux)
+	}
 	return guard(mux)
 }
 
@@ -198,6 +219,30 @@ func main() {
 	}
 	a := &app{store: NewStore("settings.json"), env: env}
 	addr := "127.0.0.1:" + port
+	// take the port first: a second copy must not resume and run the same drill
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	drills, err := NewDrillStore("drill_data")
+	if err != nil {
+		log.Fatal(err)
+	}
+	a.drill, err = NewEngine(drills, func() (*Client, error) {
+		key := a.apiKey()
+		if key == "" {
+			return nil, errors.New("no API key: set PAGERDUTY_API_KEY in .env or on the Settings tab")
+		}
+		return NewClient(key), nil
+	}, func() []string { return a.store.Get().IncludedTeams }, operator())
+	if err != nil {
+		log.Fatal(err)
+	}
+	a.drill.thresholds = func() (float64, float64) {
+		s := a.store.Get()
+		return s.RedBelow, s.AmberBelow
+	}
+	a.drill.Resume()
 	log.Printf("PagerDuty Readiness dashboard: http://%s", addr)
 	srv := &http.Server{Addr: addr, Handler: a.routes()}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -209,7 +254,8 @@ func main() {
 		defer cancel()
 		_ = srv.Shutdown(sc)
 	}()
-	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
+	a.drill.Stop(10 * time.Second) // finish the current drill step
 }

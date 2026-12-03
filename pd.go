@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -14,15 +17,37 @@ import (
 
 const pdBaseURL = "https://api.pagerduty.com"
 
-// Client is a minimal read-only PagerDuty REST client with rate-limit retries.
+// pdSem is the shared limiter: every client and every PagerDuty call in the
+// process goes through it.
+var pdSem = make(chan struct{}, 6)
+
+// Client is a minimal PagerDuty REST client with rate-limit retries.
 type Client struct {
-	key string
-	hc  *http.Client
-	sem chan struct{}
+	key  string
+	base string
+	hc   *http.Client
+	// delay computes the wait before a retry (replaced by tests).
+	delay func(*http.Response, int) time.Duration
 }
 
 func NewClient(key string) *Client {
-	return &Client{key: key, hc: &http.Client{Timeout: 60 * time.Second}, sem: make(chan struct{}, 6)}
+	return &Client{key: key, base: pdBaseURL, hc: &http.Client{Timeout: 60 * time.Second}, delay: retryDelay}
+}
+
+// APIError is a non-success response from PagerDuty.
+type APIError struct {
+	Method, Path string
+	Status       int
+	Body         string
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("%s %s: HTTP %d: %s", e.Method, e.Path, e.Status, e.Body)
+}
+
+func isNotFound(err error) bool {
+	var ae *APIError
+	return errors.As(err, &ae) && ae.Status == http.StatusNotFound
 }
 
 func retryDelay(resp *http.Response, attempt int) time.Duration {
@@ -49,45 +74,88 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 }
 
 func (c *Client) get(ctx context.Context, path string, q url.Values, out any) error {
-	u := pdBaseURL + path
+	return c.do(ctx, http.MethodGet, path, q, "", nil, out)
+}
+
+// do performs one API call. GET, PUT and DELETE are retried on network errors,
+// 429 and 5xx. POST is only retried on 429 (the request was refused): after any
+// other failure it may have taken effect, so the caller must check first.
+// Errors are logged; the API key is never part of them.
+func (c *Client) do(ctx context.Context, method, path string, q url.Values, from string, in, out any) (err error) {
+	defer func() {
+		if err != nil && ctx.Err() == nil && !(method == http.MethodDelete && isNotFound(err)) {
+			log.Printf("pagerduty: %v", err)
+		}
+	}()
+	u := c.base + path
 	if len(q) > 0 {
 		u += "?" + q.Encode()
+	}
+	var payload []byte
+	if in != nil {
+		if payload, err = json.Marshal(in); err != nil {
+			return err
+		}
 	}
 	var lastErr error
 	for attempt := 0; attempt < 8; attempt++ {
 		select {
-		case c.sem <- struct{}{}:
+		case pdSem <- struct{}{}:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		var rd io.Reader
+		if payload != nil {
+			rd = bytes.NewReader(payload)
+		}
+		req, e := http.NewRequestWithContext(ctx, method, u, rd)
+		if e != nil {
+			<-pdSem
+			return e
+		}
 		req.Header.Set("Authorization", "Token token="+c.key)
 		req.Header.Set("Accept", "application/vnd.pagerduty+json;version=2")
-		resp, err := c.hc.Do(req)
-		<-c.sem
-		if err != nil {
-			lastErr = err
-			if e := sleepCtx(ctx, retryDelay(nil, attempt)); e != nil {
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if from != "" {
+			req.Header.Set("From", from)
+		}
+		resp, e := c.hc.Do(req)
+		<-pdSem
+		var body []byte
+		if e == nil {
+			body, e = io.ReadAll(resp.Body)
+			resp.Body.Close()
+		}
+		if e != nil {
+			lastErr = fmt.Errorf("%s %s: %w", method, path, e)
+			if method == http.MethodPost {
+				return lastErr
+			}
+			if e := sleepCtx(ctx, c.delay(nil, attempt)); e != nil {
 				return e
 			}
 			continue
 		}
-		body, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
+		msg := string(body)
+		if len(msg) > 300 {
+			msg = msg[:300]
+		}
 		switch {
-		case resp.StatusCode == 200:
+		case resp.StatusCode >= 200 && resp.StatusCode < 300:
+			if out == nil || len(body) == 0 {
+				return nil
+			}
 			return json.Unmarshal(body, out)
-		case resp.StatusCode == 429 || resp.StatusCode >= 500:
-			lastErr = fmt.Errorf("GET %s: HTTP %d", path, resp.StatusCode)
-			if e := sleepCtx(ctx, retryDelay(resp, attempt)); e != nil {
+		case resp.StatusCode == 429 || (resp.StatusCode >= 500 && method != http.MethodPost):
+			lastErr = &APIError{method, path, resp.StatusCode, msg}
+			log.Printf("pagerduty: %v (retrying)", lastErr)
+			if e := sleepCtx(ctx, c.delay(resp, attempt)); e != nil {
 				return e
 			}
 		default:
-			msg := string(body)
-			if len(msg) > 300 {
-				msg = msg[:300]
-			}
-			return fmt.Errorf("GET %s: HTTP %d: %s", path, resp.StatusCode, msg)
+			return &APIError{method, path, resp.StatusCode, msg}
 		}
 	}
 	return fmt.Errorf("giving up: %w", lastErr)
