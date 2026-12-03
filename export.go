@@ -37,10 +37,16 @@ func fillStyles(f *excelize.File) (map[string]int, error) {
 }
 
 // withReviewColumns appends the manual review columns without changing t.
-func withReviewColumns(t Table) Table {
+// reviews, when given, lines up with the rows and supplies the decisions made
+// in the app; otherwise every row is Pending.
+func withReviewColumns(t Table, reviews []ReviewRow) Table {
 	out := Table{Name: t.Name, Columns: append(append([]string(nil), t.Columns...), "Review Status", "Review Comments")}
-	for _, r := range t.Rows {
-		out.Rows = append(out.Rows, append(append([]any(nil), r...), "Pending", ""))
+	for i, r := range t.Rows {
+		status, note := "Pending", ""
+		if i < len(reviews) {
+			status, note = reviewLabel[reviews[i].Status], reviews[i].Note
+		}
+		out.Rows = append(out.Rows, append(append([]any(nil), r...), status, note))
 	}
 	return out
 }
@@ -111,7 +117,7 @@ func BuildWorkbook(r *Report) ([]byte, error) {
 		_, _ = f.NewSheet(sh)
 		t := m.Tables[0]
 		if m.Key == "holiday" || m.Key == "completeness" {
-			t = withReviewColumns(t)
+			t = withReviewColumns(t, m.Reviews)
 		}
 		for i, c := range t.Columns {
 			set(sh, i+1, 1, c)

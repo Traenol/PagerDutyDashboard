@@ -10,6 +10,7 @@ Local-only Go web app (binds to 127.0.0.1) that reviews PagerDuty on-call readin
 - **Scope:** optional team include list, plus exclusion lists for users, teams and services (PagerDuty IDs). Excluded items are left out of all calculations and exports.
 - **Dates:** season start, target date and holiday windows are MM-DD-YYYY in Settings; Schedule Completeness runs from the season start.
 - **Download Report:** an Excel workbook with a Summary sheet and one sheet per metric listing the items that need fixing, with manager emails. The Holiday Coverage and Schedule Completeness sheets end with `Review Status` (filled as Pending) and `Review Comments` for manual review.
+- **Schedule and holiday review:** on the Schedule Completeness and Holiday Coverage tabs, set each listed row to Exempt or Non-Exempt. Schedule rows are per policy; holiday rows are per policy and holiday window (matched by window name, so a decision carries over to next season). The two are reviewed separately. Exempt rows count as 100% complete in the score (the row still shows its actual coverage). Anything not yet reviewed is Pending, and a decision goes back to Pending if the policy gains a new level-1 schedule. Decisions are saved in `schedule_reviews.json` (git-ignored) next to `settings.json`; copy it when moving to another machine.
 - Only v3 schedules are evaluated.
 
 ## Manager emails (ServiceNow list)

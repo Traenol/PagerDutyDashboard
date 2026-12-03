@@ -40,10 +40,11 @@ func (j *job) logf(s string) {
 }
 
 type app struct {
-	drill *Engine
-	store *Store
-	env   map[string]string
-	job   job
+	drill   *Engine
+	reviews *ReviewStore
+	store   *Store
+	env     map[string]string
+	job     job
 }
 
 func (a *app) apiKey() string {
@@ -179,7 +180,35 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
 		a.job.mu.Lock()
 		defer a.job.mu.Unlock()
-		writeJSON(w, 200, map[string]any{"running": a.job.running, "logs": a.job.logs, "error": a.job.err, "report": a.job.report})
+		writeJSON(w, 200, map[string]any{"running": a.job.running, "logs": a.job.logs, "error": a.job.err, "report": a.reviews.Apply(a.job.report)})
+	})
+	mux.HandleFunc("/api/schedule-review", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", 405)
+			return
+		}
+		var in struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		a.job.mu.Lock()
+		rep := a.job.report
+		a.job.mu.Unlock()
+		row, ok := findReviewRow(rep, in.ID)
+		if !ok {
+			writeJSON(w, 409, map[string]string{"error": "that row is not in the current review: run the review again"})
+			return
+		}
+		if err := a.reviews.Set(row, in.Status, operator()); err != nil {
+			log.Printf("schedule review: %v", err)
+			writeJSON(w, 500, map[string]string{"error": "could not save: " + err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"report": a.reviews.Apply(rep)})
 	})
 	mux.HandleFunc("/api/report.xlsx", func(w http.ResponseWriter, r *http.Request) {
 		a.job.mu.Lock()
@@ -189,7 +218,7 @@ func (a *app) routes() http.Handler {
 			http.Error(w, "run the review first", 409)
 			return
 		}
-		b, err := BuildWorkbook(rep)
+		b, err := BuildWorkbook(a.reviews.Apply(rep))
 		if err != nil {
 			http.Error(w, err.Error(), 500)
 			return
@@ -217,7 +246,11 @@ func main() {
 	if port == "" {
 		port = "8765"
 	}
-	a := &app{store: NewStore("settings.json"), env: env}
+	reviews, err := NewReviewStore("schedule_reviews.json")
+	if err != nil {
+		log.Fatal(err)
+	}
+	a := &app{store: NewStore("settings.json"), env: env, reviews: reviews}
 	addr := "127.0.0.1:" + port
 	// take the port first: a second copy must not resume and run the same drill
 	ln, err := net.Listen("tcp", addr)

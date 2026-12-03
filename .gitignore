@@ -3,3 +3,4 @@ settings.json
 *.exe
 manager_list.csv
 drill_data/
+schedule_reviews.json

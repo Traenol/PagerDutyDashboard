@@ -129,16 +129,35 @@ function render(){
   $('cards').innerHTML=report.metrics.map((m,i)=>`<div class="card ${m.status} ${i===selected?'sel':''}" data-i="${i}">
     <div class="n">${esc(m.name)}</div><div class="p">${m.info?m.num:m.status==='na'?'n/a':m.pct.toFixed(1)+'%'}</div>
     <div class="d">${m.pass_fail?`<b>${m.status==='pass'?'PASS':'FAIL'}</b> · ${m.num} of ${m.den} ${esc(m.unit)}`:m.info?`of ${m.den} in-scope ${esc(m.unit)}`:`${m.num} of ${m.den} ${esc(m.unit)}`}</div>${m.note?`<div class="d">${esc(m.note)}</div>`:''}</div>`).join('');
-  document.querySelectorAll('.card').forEach(c=>c.onclick=()=>{selected=+c.dataset.i;render()});
+  document.querySelectorAll('#cards .card').forEach(c=>c.onclick=()=>{selected=+c.dataset.i;render()});
   const m=report.metrics[selected];
-  const tables=m.tables.map(t=>{
-    const rows=t.rows.slice(0,1000);
+  const tables=m.tables.map((t,ti)=>{
+    const rows=t.rows.slice(0,1000), rv=ti===0?m.reviews:null;
+    const pick=r=>`<td><select class="review" data-id="${esc(r.id)}" aria-label="Review status">${Object.entries(REVIEW).map(([k,v])=>`<option value="${k}" ${k===r.status?'selected':''}>${v}</option>`).join('')}</select>${r.note?`<div><small>${esc(r.note)}</small></div>`:''}</td>`;
     return `<h4 style="margin-bottom:0">${esc(t.name)} <small>(${t.rows.length} rows${t.rows.length>1000?', first 1000 shown — full data in the Excel report':''})</small></h4>
-    <div class="tw"><table><thead><tr>${t.columns.map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${
-      rows.map(r=>`<tr>${r.map((v,i)=>t.columns[i].endsWith('URL')&&v?`<td>${String(v).split(';').map(u=>u.trim()).filter(u=>/^https:\/\//.test(u)).map((u,k,arr)=>`<a href="${esc(u)}" target="_blank" rel="noopener">Open${arr.length>1?' '+(k+1):''}</a>`).join(' ')}</td>`:`<td>${esc(v)}</td>`).join('')}</tr>`).join('')||`<tr><td colspan="${t.columns.length}" class="muted">No rows</td></tr>`}</tbody></table></div>`}).join('');
+    <div class="tw"><table><thead><tr>${rv?'<th>Review Status</th>':''}${t.columns.map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${
+      rows.map((r,n)=>`<tr>${rv?pick(rv[n]):''}${r.map((v,i)=>t.columns[i].endsWith('URL')&&v?`<td>${String(v).split(';').map(u=>u.trim()).filter(u=>/^https:\/\//.test(u)).map((u,k,arr)=>`<a href="${esc(u)}" target="_blank" rel="noopener">Open${arr.length>1?' '+(k+1):''}</a>`).join(' ')}</td>`:`<td>${esc(v)}</td>`).join('')}</tr>`).join('')||`<tr><td colspan="${t.columns.length+(rv?1:0)}" class="muted">No rows</td></tr>`}</tbody></table></div>`}).join('');
   $('detail').classList.remove('hide');
-  $('detail').innerHTML=`<h3 style="margin-top:0">${esc(m.name)}</h3><p class="muted">${esc(m.definition)}</p>`+tables+`<p class="muted">${report.counts.map(esc).join(' · ')}</p>`;
+  $('detail').innerHTML=`<h3 style="margin-top:0">${esc(m.name)}</h3><p class="muted">${esc(m.definition)}</p>`+(m.reviews?'<p class="muted">Review Status: <b>Exempt</b> rows count as 100% complete. New rows, and exempt or non-exempt ones whose policy gains a new schedule, show as Pending.</p><div id="review-err" class="err"></div>':'')+tables+`<p class="muted">${report.counts.map(esc).join(' · ')}</p>`;
+  document.querySelectorAll('#detail select.review').forEach(s=>s.onchange=()=>saveReview(s));
   $('dl').disabled=false;
+}
+
+const REVIEW={pending:'Pending',exempt:'Exempt',non_exempt:'Non-Exempt'};
+async function saveReview(sel){
+  const all=document.querySelectorAll('#detail select.review');
+  all.forEach(s=>s.disabled=true); // one save at a time, so replies cannot cross
+  let error='';
+  try{
+    const r=await fetch('/api/schedule-review',{method:'POST',headers:H,body:JSON.stringify({id:sel.dataset.id,status:sel.value})});
+    const d=await r.json();
+    if(r.ok) report=d.report; else error=d.error||r.status;
+  }catch(e){error='could not reach the program (is it still running?)';}
+  // redraw from the saved state, keeping the place in the table
+  const tw=document.querySelector('#detail .tw'), top=tw?tw.scrollTop:0, left=tw?tw.scrollLeft:0;
+  render();
+  const now=document.querySelector('#detail .tw'); if(now){now.scrollTop=top;now.scrollLeft=left;}
+  if(error&&$('review-err')) $('review-err').textContent='Review status not saved: '+error;
 }
 
 async function poll(){
