@@ -89,7 +89,10 @@ function tab(name){
   $('v-ready').classList.toggle('hide',name!=='ready'); $('v-set').classList.toggle('hide',name!=='set');
   $('t-ready').classList.toggle('on',name==='ready'); $('t-set').classList.toggle('on',name==='set');
 }
-$('t-ready').onclick=()=>tab('ready'); $('t-set').onclick=()=>tab('set');
+// the save status only describes the last save: drop it on tab switches and edits
+const clearSaved=()=>{$('saved').textContent=''};
+$('t-ready').onclick=()=>{clearSaved();tab('ready')}; $('t-set').onclick=()=>{clearSaved();tab('set')};
+$('v-set').addEventListener('input',clearSaved);
 
 function render(){
   if(!report) return;
@@ -138,9 +141,13 @@ $('save').onclick=async()=>{
     target_date:$('td').value.trim(),season_start:$('ss').value.trim(),time_zone:$('tz').value.trim(),red_below:+$('rb').value,amber_below:+$('ab').value,
     excluded_roles:lines($('xr').value),
     holiday_windows:lines($('hw').value).map(l=>{const p=l.split(',').map(x=>x.trim());return{name:p[0],start:p[1],end:p[2]}})};
-  const r=await fetch('/api/settings',{method:'PUT',headers:H,body:JSON.stringify(body)});
-  $('saved').textContent=r.ok?'Saved.':'Error: '+((await r.json()).error||r.status); $('key').value='';
-  if(r.ok) loadSettings();
+  $('saved').textContent='Saving…';
+  try{
+    const r=await fetch('/api/settings',{method:'PUT',headers:H,body:JSON.stringify(body)});
+    if(!r.ok){$('saved').textContent='Error: '+((await r.json()).error||r.status);return;}
+    $('key').value=''; await loadSettings();
+    $('saved').textContent='Saved at '+new Date().toLocaleTimeString()+'.';
+  }catch(e){$('saved').textContent='Error: could not reach the program (is it still running?)';}
 };
 loadSettings(); poll();
 </script>
