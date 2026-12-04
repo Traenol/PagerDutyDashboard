@@ -215,6 +215,11 @@
   $('d-view').addEventListener('change', e => { if (e.target.id === 'd-hist') { viewId = e.target.value; dry = false; shown = ''; refresh(); } });
 
   $('d-new').addEventListener('input', preview);
+
+  // setting .checked fires no input event, so refresh the preview by hand
+  const checkAll = on => { document.querySelectorAll('#d-teams input').forEach(i => i.checked = on); preview(); };
+  $('d-all').onclick = () => checkAll(true);
+  $('d-none').onclick = () => checkAll(false);
   $('d-generate').onclick = async () => {
     const isDry = $('d-dry').checked;
     $('d-generate').disabled = true; $('d-generate').textContent = 'Generating plan…';
