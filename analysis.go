@@ -344,15 +344,6 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 		sort.Strings(out)
 		return out
 	}
-	hasMobileMethod := func(u User) bool {
-		for _, cm := range u.CMs {
-			switch cm.Type {
-			case "sms_contact_method_reference", "phone_contact_method_reference", "push_notification_contact_method_reference":
-				return true
-			}
-		}
-		return false
-	}
 	respTeams := map[string][]string{} // user -> responder team names
 	for i, t := range teams {
 		for _, m := range members[i] {
@@ -375,12 +366,8 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 			readyN++
 			continue
 		}
-		reason := "No SMS, phone or push contact method: add one, then add a high-urgency notification rule that uses it"
-		if hasMobileMethod(u) {
-			reason = "Has an SMS/phone/push contact method but no active high-urgency notification rule using it: add a rule"
-		}
 		sort.Strings(respTeams[id])
-		nr.Rows = append(nr.Rows, []any{u.Name, u.Email, strings.Join(respTeams[id], "; "), reason})
+		nr.Rows = append(nr.Rows, []any{u.Name, u.Email, strings.Join(respTeams[id], "; "), notReadyReason(u)})
 	}
 	m1 := Metric{Key: "notification", Name: "Notification Readiness",
 		Definition: "Unique in-scope responders with at least one active high-urgency notification rule using SMS, phone or push.",

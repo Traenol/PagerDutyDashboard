@@ -197,6 +197,11 @@ type Ref struct {
 	HTMLURL string `json:"html_url"`
 }
 
+type ContactMethod struct {
+	Type    string `json:"type"`
+	Enabled *bool  `json:"enabled"` // absent for push
+}
+
 type NotifRule struct {
 	Urgency       string `json:"urgency"`
 	ContactMethod struct {
@@ -207,12 +212,12 @@ type NotifRule struct {
 }
 
 type User struct {
-	ID    string      `json:"id"`
-	Name  string      `json:"name"`
-	Email string      `json:"email"`
-	Role  string      `json:"role"`
-	Rules []NotifRule `json:"notification_rules"`
-	CMs   []Ref       `json:"contact_methods"`
+	ID    string          `json:"id"`
+	Name  string          `json:"name"`
+	Email string          `json:"email"`
+	Role  string          `json:"role"`
+	Rules []NotifRule     `json:"notification_rules"`
+	CMs   []ContactMethod `json:"contact_methods"`
 }
 
 type Team struct {
