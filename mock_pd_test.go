@@ -80,6 +80,10 @@ func (m *mockPD) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	m.calls = append(m.calls, r.Method+" "+r.URL.Path)
 	hook := m.hook
 	m.mu.Unlock()
+	if len(m.srv.URL)+len(r.URL.RequestURI()) > 4096 {
+		reply(w, 414, "URI too long") // PagerDuty's limit
+		return
+	}
 	if hook != nil && hook(w, r) {
 		return
 	}

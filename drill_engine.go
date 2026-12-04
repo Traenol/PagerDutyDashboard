@@ -231,7 +231,9 @@ func (e *Engine) onCalls(ctx context.Context, c *Client, eps []EscalationPolicy)
 
 // policies returns the escalation policies belonging to the given teams.
 func policies(ctx context.Context, c *Client, teamIDs []string) ([]EscalationPolicy, error) {
-	all, err := fetchAll[EscalationPolicy](ctx, c, "/escalation_policies", url.Values{"team_ids[]": teamIDs}, "escalation_policies")
+	// list everything and filter here: a team_ids[] query over many teams
+	// exceeds PagerDuty's 4096 character URL limit (HTTP 414)
+	all, err := fetchAll[EscalationPolicy](ctx, c, "/escalation_policies", nil, "escalation_policies")
 	if err != nil {
 		return nil, err
 	}
