@@ -150,7 +150,9 @@ type resolvedWindow struct {
 
 // resolveDates parses the MM-DD-YYYY settings. The season runs from the start
 // of season_start through the end of target_date; each holiday window runs
-// from the start of its first day through the end of its last day.
+// from the start of its first day through the end of its last day. Windows are
+// limited to the season: one that only partly overlaps it is trimmed, and one
+// entirely outside it is left out.
 func resolveDates(s Settings, loc *time.Location) (seasonStart, targetEnd time.Time, wins []resolvedWindow, err error) {
 	t, err := parseDate(s.TargetDate, loc)
 	if err != nil {
@@ -171,7 +173,9 @@ func resolveDates(s Settings, loc *time.Location) (seasonStart, targetEnd time.T
 			err = fmt.Errorf("invalid holiday window %q: dates must be MM-DD-YYYY with end on or after start", w.Name)
 			return
 		}
-		wins = append(wins, resolvedWindow{w.Name, span{st, en.AddDate(0, 0, 1)}})
+		for _, in := range clip([]span{{st, en.AddDate(0, 0, 1)}}, span{seasonStart, targetEnd}) {
+			wins = append(wins, resolvedWindow{w.Name, in})
+		}
 	}
 	return
 }
