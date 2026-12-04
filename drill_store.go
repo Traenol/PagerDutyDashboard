@@ -46,6 +46,8 @@ type DrillConfig struct {
 	FromEmail    string   `json:"from_email"`
 	RedBelow     float64  `json:"red_below"` // report colours, from Settings
 	AmberBelow   float64  `json:"amber_below"`
+	// Schedule, when set, plans phases into time slots.
+	Schedule *Schedule `json:"schedule,omitempty"`
 }
 
 type UserRef struct {
@@ -61,7 +63,8 @@ type PlanEP struct {
 	TeamName    string    `json:"team_name"`
 	ServiceName string    `json:"service_name"`
 	Users       []UserRef `json:"users"`
-	Phase       int       `json:"phase"` // 1-based; 0 when failed
+	Primary     []UserRef `json:"primary,omitempty"` // level 1 on-calls
+	Phase       int       `json:"phase"`             // 1-based; 0 when failed
 	FailReason  string    `json:"fail_reason,omitempty"`
 }
 
@@ -69,7 +72,8 @@ type Plan struct {
 	Seed       uint64     `json:"seed,string"` // string: exceeds JavaScript's integer range
 	CreatedAt  time.Time  `json:"created_at"`
 	EPs        []*PlanEP  `json:"eps"`
-	Notes      []string   `json:"notes"` // why phases are under the size limit
+	Notes      []string   `json:"notes"`              // why phases are under the size limit
+	Coverage   string     `json:"coverage,omitempty"` // scheduled drills: responders reached
 	ApprovedAt *time.Time `json:"approved_at,omitempty"`
 }
 
@@ -106,18 +110,21 @@ type Item struct {
 }
 
 type Phase struct {
-	Number      int        `json:"number"`
-	Status      string     `json:"status"`
-	EPIDs       []string   `json:"ep_ids"`
-	Items       []*Item    `json:"items"`
-	StartedAt   *time.Time `json:"started_at,omitempty"`
-	ReviewDueAt *time.Time `json:"review_due_at,omitempty"`
-	EndedAt     *time.Time `json:"ended_at,omitempty"`
-	ReviewNow   bool       `json:"review_now,omitempty"` // do not wait for the clock
-	Gathered    bool       `json:"gathered"`
-	Reported    bool       `json:"reported"`
-	Resolved    bool       `json:"resolved"`
-	Cleaned     bool       `json:"cleaned"`
+	Number int      `json:"number"`
+	Status string   `json:"status"`
+	EPIDs  []string `json:"ep_ids"`
+	// scheduled drills: the phase may be started from PlannedStart until StartBy
+	PlannedStart *time.Time `json:"planned_start,omitempty"`
+	StartBy      *time.Time `json:"start_by,omitempty"`
+	Items        []*Item    `json:"items"`
+	StartedAt    *time.Time `json:"started_at,omitempty"`
+	ReviewDueAt  *time.Time `json:"review_due_at,omitempty"`
+	EndedAt      *time.Time `json:"ended_at,omitempty"`
+	ReviewNow    bool       `json:"review_now,omitempty"` // do not wait for the clock
+	Gathered     bool       `json:"gathered"`
+	Reported     bool       `json:"reported"`
+	Resolved     bool       `json:"resolved"`
+	Cleaned      bool       `json:"cleaned"`
 }
 
 func (p *Phase) running() bool {

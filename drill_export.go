@@ -187,9 +187,18 @@ func PlanWorkbook(d *Drill) ([]byte, error) {
 	})
 	var rows [][]any
 	for _, e := range eps {
-		var users []string
-		for _, u := range e.Users {
-			users = append(users, u.Name)
+		names := func(us []UserRef) string {
+			var n []string
+			for _, u := range us {
+				n = append(n, u.Name)
+			}
+			return strings.Join(n, "; ")
+		}
+		var planned string
+		for _, p := range d.Phases {
+			if e.FailReason == "" && p.Number == e.Phase {
+				planned = stamp(p.PlannedStart)
+			}
 		}
 		var phase any = e.Phase
 		svc := e.ServiceName
@@ -199,16 +208,20 @@ func PlanWorkbook(d *Drill) ([]byte, error) {
 		} else {
 			phased++
 		}
-		rows = append(rows, []any{phase, e.Name, e.TeamName, svc, strings.Join(users, "; "), e.FailReason, e.URL})
+		rows = append(rows, []any{phase, planned, e.Name, e.TeamName, svc, names(e.Primary), names(e.Users), e.FailReason, e.URL})
 	}
 	summary := [][]any{
 		{"Drill", d.ID}, {"Status", status}, {"Teams", strings.Join(d.Config.TeamNames, "; ")},
 		{"Service name convention", d.Config.NameTemplate}, {"Run label", d.Config.RunLabel},
+		{"Schedule", d.Config.Schedule.String()}, {"Responders reached", d.Plan.Coverage},
 		{"Phases", len(d.Phases)}, {"Escalation policies in phases", phased}, {"Failed escalation policies", failed},
 		{"Seed", strconv.FormatUint(d.Plan.Seed, 10)}, {"Generated", stamp(&d.Plan.CreatedAt)}, {"Approved", stamp(d.Plan.ApprovedAt)},
 	}
 	for _, p := range d.Phases {
 		summary = append(summary, []any{fmt.Sprintf("Phase %d EPs", p.Number), len(p.EPIDs)})
+		if p.PlannedStart != nil {
+			summary = append(summary, []any{fmt.Sprintf("Phase %d start", p.Number), stamp(p.PlannedStart) + " (no later than " + stamp(p.StartBy) + ")"})
+		}
 	}
 	var notes [][]any
 	for _, n := range d.Plan.Notes {
@@ -216,7 +229,7 @@ func PlanWorkbook(d *Drill) ([]byte, error) {
 	}
 	return workbook(
 		sheet{name: "Plan summary", cols: []string{"Item", "Value"}, rows: summary},
-		sheet{name: "Escalation policies", cols: []string{"Phase", "Escalation policy", "Team", "Service to be created", "Users who could be paged", "Failure reason", "URL"}, rows: rows},
+		sheet{name: "Escalation policies", cols: []string{"Phase", "Planned start", "Escalation policy", "Team", "Service to be created", "Users who are level 1", "Users who could be paged", "Failure reason", "URL"}, rows: rows},
 		sheet{name: "Short phases", cols: []string{"Explanation"}, rows: notes},
 	)
 }

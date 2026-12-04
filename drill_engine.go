@@ -22,6 +22,8 @@ type Engine struct {
 	actor    string          // who is operating the app, for the audit log
 	// thresholds returns the red and amber limits used to colour reports
 	thresholds func() (float64, float64)
+	// timeZone is the zone that schedule dates and times are entered in
+	timeZone func() string
 
 	now   func() time.Time
 	wait  time.Duration // from the last incident to the review
@@ -170,38 +172,59 @@ func (e *Engine) Teams(ctx context.Context) ([]Team, error) {
 	return out, nil
 }
 
-// onCalls returns, per escalation policy, everyone who could be paged between
-// now and the end of a phase.
-func (e *Engine) onCalls(ctx context.Context, c *Client, eps []EscalationPolicy) (map[string][]UserRef, error) {
-	users := map[string]map[string]string{}
-	add := func(ep, id, name string) {
-		if users[ep] == nil {
-			users[ep] = map[string]string{}
+// onCallSpans returns, per escalation policy, who could be paged and when
+// between since and until.
+func (e *Engine) onCallSpans(ctx context.Context, c *Client, eps []EscalationPolicy, since, until time.Time) (map[string][]onCallSpan, error) {
+	out := map[string][]onCallSpan{}
+	// query in pieces: PagerDuty limits both the range and the result count. The
+	// pieces run together, held back by the shared rate limiter.
+	const piece = 14 * 24 * time.Hour
+	var queries []url.Values
+	for from := since.UTC(); from.Before(until); from = from.Add(piece) {
+		to := from.Add(piece)
+		if to.After(until) {
+			to = until.UTC()
 		}
-		if users[ep][id] == "" {
-			users[ep][id] = name
+		for i := 0; i < len(eps); i += 25 {
+			q := url.Values{"since": {from.Format(time.RFC3339)}, "until": {to.Format(time.RFC3339)}}
+			for _, ep := range eps[i:min(i+25, len(eps))] {
+				q.Add("escalation_policy_ids[]", ep.ID)
+			}
+			queries = append(queries, q)
 		}
 	}
-	since := e.now().UTC()
-	until := since.Add(e.wait)
-	for i := 0; i < len(eps); i += 25 {
-		q := url.Values{"since": {since.Format(time.RFC3339)}, "until": {until.Format(time.RFC3339)}}
-		for _, ep := range eps[i:min(i+25, len(eps))] {
-			q.Add("escalation_policy_ids[]", ep.ID)
-		}
-		ocs, err := fetchAll[Oncall](ctx, c, "/oncalls", q, "oncalls")
-		if err != nil {
-			return nil, err
+	results := make([][]Oncall, len(queries))
+	errs := make([]error, len(queries))
+	var wg sync.WaitGroup
+	for i, q := range queries {
+		wg.Add(1)
+		go func(i int, q url.Values) {
+			defer wg.Done()
+			results[i], errs[i] = fetchAll[Oncall](ctx, c, "/oncalls", q, "oncalls")
+		}(i, q)
+	}
+	wg.Wait()
+	for i, ocs := range results {
+		if errs[i] != nil {
+			return nil, errs[i]
 		}
 		for _, o := range ocs {
-			if o.User.ID != "" {
-				add(o.EscalationPolicy.ID, o.User.ID, o.User.Summary)
+			if o.User.ID == "" {
+				continue
 			}
+			sp := onCallSpan{user: UserRef{o.User.ID, o.User.Summary}, level: o.Level}
+			if o.Start != nil {
+				sp.start = *o.Start
+			}
+			if o.End != nil {
+				sp.end = *o.End
+			}
+			out[o.EscalationPolicy.ID] = append(out[o.EscalationPolicy.ID], sp)
 		}
 	}
 	members := map[string][]Member{}
 	for _, ep := range eps {
-		for _, r := range ep.Rules {
+		for level, r := range ep.Rules {
 			for _, t := range r.Targets {
 				if !strings.HasPrefix(t.Type, "team") {
 					continue
@@ -214,17 +237,33 @@ func (e *Engine) onCalls(ctx context.Context, c *Client, eps []EscalationPolicy)
 					members[t.ID] = m
 				}
 				for _, m := range members[t.ID] {
-					add(ep.ID, m.User.ID, m.User.Summary)
+					out[ep.ID] = append(out[ep.ID], onCallSpan{user: UserRef{m.User.ID, m.User.Summary}, level: level + 1})
 				}
 			}
 		}
 	}
+	return out, nil
+}
+
+// onCalls returns, per escalation policy, everyone who could be paged between
+// now and the end of a phase.
+func (e *Engine) onCalls(ctx context.Context, c *Client, eps []EscalationPolicy) (map[string][]UserRef, error) {
+	since := e.now().UTC()
+	until := since.Add(e.wait)
+	spans, err := e.onCallSpans(ctx, c, eps, since, until)
+	if err != nil {
+		return nil, err
+	}
 	out := map[string][]UserRef{}
-	for ep, us := range users {
-		for id, name := range us {
-			out[ep] = append(out[ep], UserRef{id, name})
+	for ep, sp := range spans {
+		// PagerDuty already limited the entries to the requested period
+		all := map[string]UserRef{}
+		for _, o := range sp {
+			if all[o.user.ID].Name == "" {
+				all[o.user.ID] = o.user
+			}
 		}
-		sort.Slice(out[ep], func(i, j int) bool { return out[ep][i].Name+out[ep][i].ID < out[ep][j].Name+out[ep][j].ID })
+		out[ep] = sortUsers(all)
 	}
 	return out, nil
 }
@@ -301,11 +340,11 @@ func checkNames(ctx context.Context, c *Client, eps []*PlanEP) error {
 	return nil
 }
 
-// planEPs reads the eligible escalation policies and their possible on-calls.
-func (e *Engine) planEPs(ctx context.Context, c *Client, cfg *DrillConfig) ([]*PlanEP, error) {
+// planEPs reads the eligible escalation policies of the selected teams.
+func (e *Engine) planEPs(ctx context.Context, c *Client, cfg *DrillConfig) ([]*PlanEP, []EscalationPolicy, error) {
 	teams, err := e.Teams(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	names := map[string]string{}
 	for _, t := range teams {
@@ -314,28 +353,77 @@ func (e *Engine) planEPs(ctx context.Context, c *Client, cfg *DrillConfig) ([]*P
 	cfg.TeamNames = nil
 	for _, id := range cfg.TeamIDs {
 		if names[id] == "" {
-			return nil, fmt.Errorf("team %s is not in the configured team list or does not exist", id)
+			return nil, nil, fmt.Errorf("team %s is not in the configured team list or does not exist", id)
 		}
 		cfg.TeamNames = append(cfg.TeamNames, names[id])
 	}
 	eps, err := policies(ctx, c, cfg.TeamIDs)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(eps) == 0 {
-		return nil, errors.New("the selected teams have no escalation policies")
-	}
-	oc, err := e.onCalls(ctx, c, eps)
-	if err != nil {
-		return nil, err
+		return nil, nil, errors.New("the selected teams have no escalation policies")
 	}
 	var out []*PlanEP
 	for _, ep := range eps {
 		team := ep.Teams[0].ID
 		out = append(out, &PlanEP{EPID: ep.ID, Name: ep.Name, URL: ep.HTMLURL, TeamID: team, TeamName: names[team],
-			ServiceName: serviceName(cfg.NameTemplate, cfg.RunLabel, ep.Name, names[team]), Users: oc[ep.ID]})
+			ServiceName: serviceName(cfg.NameTemplate, cfg.RunLabel, ep.Name, names[team])})
 	}
-	return out, nil
+	return out, eps, nil
+}
+
+// assign reads the on-calls of todo and puts them into phases numbered from
+// first. ran and done are the phases and EPs that have already run.
+func (e *Engine) assign(ctx context.Context, c *Client, cfg *DrillConfig, plan *Plan, todo, done []*PlanEP, all []EscalationPolicy, ran []*Phase, first int) ([]*Phase, error) {
+	want := map[string]bool{}
+	for _, ep := range todo {
+		want[ep.EPID] = true
+	}
+	var eps []EscalationPolicy
+	for _, ep := range all {
+		if want[ep.ID] {
+			eps = append(eps, ep)
+		}
+	}
+	if cfg.Schedule == nil {
+		users, err := e.onCalls(ctx, c, eps)
+		if err != nil {
+			return nil, err
+		}
+		for _, ep := range todo {
+			ep.Users, ep.Primary = users[ep.EPID], nil
+		}
+		return pendingPhases(assignPhases(plan, todo, first, e.size), first), nil
+	}
+	slots, err := cfg.Schedule.slots(e.now())
+	if err != nil {
+		return nil, err
+	}
+	// a slot that already ran a phase is not offered again
+	used := map[int64]bool{}
+	for _, p := range ran {
+		if p.PlannedStart != nil {
+			used[p.PlannedStart.Unix()] = true
+		}
+	}
+	free := slots[:0]
+	for _, s := range slots {
+		if !used[s.start.Unix()] {
+			free = append(free, s)
+		}
+	}
+	if len(todo) == 0 {
+		return nil, nil
+	}
+	if len(free) == 0 {
+		return nil, errors.New("no unused time slot remains: extend the end date or add time windows")
+	}
+	spans, err := e.onCallSpans(ctx, c, eps, free[0].start, free[len(free)-1].end())
+	if err != nil {
+		return nil, err
+	}
+	return schedulePhases(plan, todo, done, free, spans, first, e.size)
 }
 
 func pendingPhases(ids [][]string, first int) []*Phase {
@@ -344,6 +432,22 @@ func pendingPhases(ids [][]string, first int) []*Phase {
 		out = append(out, &Phase{Number: first + i, Status: PhasePending, EPIDs: p, Items: []*Item{}})
 	}
 	return out
+}
+
+// withSchedule normalises a requested schedule; none means unscheduled.
+func (e *Engine) withSchedule(sc *Schedule) (*Schedule, error) {
+	if sc == nil || sc.Mode == "" {
+		return nil, nil
+	}
+	cp := *sc
+	cp.TimeZone = "UTC"
+	if e.timeZone != nil {
+		cp.TimeZone = e.timeZone()
+	}
+	if _, err := cp.slots(e.now()); err != nil {
+		return nil, err
+	}
+	return &cp, nil
 }
 
 // ---- user actions ----
@@ -388,6 +492,9 @@ func (e *Engine) CreatePlan(ctx context.Context, req PlanRequest) (err error) {
 	if !req.DryRun && cfg.FromEmail == "" {
 		return errors.New("enter the PagerDuty user email to create and resolve incidents as")
 	}
+	if cfg.Schedule, err = e.withSchedule(cfg.Schedule); err != nil {
+		return err
+	}
 	c, err := e.client()
 	if err != nil {
 		return err
@@ -405,17 +512,20 @@ func (e *Engine) CreatePlan(ctx context.Context, req PlanRequest) (err error) {
 		}
 	}
 	err = func() error {
-		eps, err := e.planEPs(ctx, c, &d.Config)
+		eps, all, err := e.planEPs(ctx, c, &d.Config)
 		if err != nil {
 			return err
 		}
 		plan := Plan{Seed: newSeed(), CreatedAt: e.now(), EPs: eps}
-		ids := assignPhases(&plan, eps, 1, e.size)
+		phases, err := e.assign(ctx, c, &d.Config, &plan, eps, nil, all, nil, 1)
+		if err != nil {
+			return err
+		}
 		if err := checkNames(ctx, c, eps); err != nil {
 			return err
 		}
 		apply := func() {
-			d.Plan, d.Phases, d.Status = plan, pendingPhases(ids, 1), StatusAwaiting
+			d.Plan, d.Phases, d.Status = plan, phases, StatusAwaiting
 			d.Report = buildReport(d, e.now())
 		}
 		if req.DryRun {
@@ -518,11 +628,12 @@ func (e *Engine) Regenerate(ctx context.Context) error {
 	if d.Status != StatusAwaiting {
 		return errors.New("a plan can only be regenerated before it is approved")
 	}
-	return e.replan(ctx, d, "plan regenerated")
+	return e.replan(ctx, d, "plan regenerated", nil)
 }
 
-// Replan regenerates all unrun phases; the result needs approval again.
-func (e *Engine) Replan(ctx context.Context) error {
+// Replan regenerates all unrun phases; the result needs approval again. A
+// schedule, when given, replaces the drill's (for example to extend it).
+func (e *Engine) Replan(ctx context.Context, schedule ...*Schedule) error {
 	d, done, err := e.begin()
 	if err != nil {
 		return err
@@ -534,10 +645,14 @@ func (e *Engine) Replan(ctx context.Context) error {
 	if d.Status != StatusApproved && d.Status != StatusAwaiting {
 		return fmt.Errorf("cannot re-plan while the drill is %s", d.Status)
 	}
-	return e.replan(ctx, d, "re-plan")
+	var sc *Schedule
+	if len(schedule) > 0 {
+		sc = schedule[0]
+	}
+	return e.replan(ctx, d, "re-plan", sc)
 }
 
-func (e *Engine) replan(ctx context.Context, d *Drill, action string) (err error) {
+func (e *Engine) replan(ctx context.Context, d *Drill, action string, schedule *Schedule) (err error) {
 	defer func() { e.audit(d, 0, e.actor, action, "", err, "") }()
 	c, err := e.client()
 	if err != nil {
@@ -550,7 +665,15 @@ func (e *Engine) replan(ctx context.Context, d *Drill, action string) (err error
 		}
 	}
 	cfg := d.Config
-	fresh, err := e.planEPs(ctx, c, &cfg)
+	if schedule != nil && cfg.Schedule != nil {
+		if cfg.Schedule, err = e.withSchedule(schedule); err != nil {
+			return err
+		}
+		if cfg.Schedule == nil {
+			return errors.New("a scheduled drill cannot become unscheduled")
+		}
+	}
+	fresh, all, err := e.planEPs(ctx, c, &cfg)
 	if err != nil {
 		return err
 	}
@@ -586,14 +709,26 @@ func (e *Engine) replan(ctx context.Context, d *Drill, action string) (err error
 	}
 	plan := Plan{Seed: newSeed(), CreatedAt: e.now()}
 	first := len(ran) + 1
-	ids := assignPhases(&plan, todo, first, e.size)
+	var done []*PlanEP // EPs that were paged: their responders count as reached
+	for _, p := range ran {
+		for _, id := range p.EPIDs {
+			if ep := d.planEP(id); ep != nil {
+				done = append(done, ep)
+			}
+		}
+	}
+	phases, err := e.assign(ctx, c, &cfg, &plan, todo, done, all, ran, first)
+	if err != nil {
+		return err
+	}
 	if err := checkNames(ctx, c, todo); err != nil {
 		return err
 	}
 	plan.EPs = append(keep, todo...)
 	return e.update(d, func() {
 		d.Plan, d.Status, d.Error = plan, StatusAwaiting, ""
-		d.Phases = append(ran, pendingPhases(ids, first)...)
+		d.Config.Schedule = cfg.Schedule
+		d.Phases = append(ran, phases...)
 		d.Report = buildReport(d, e.now())
 	})
 }
@@ -682,6 +817,9 @@ func (e *Engine) StartPhase(ctx context.Context, remove []string) (problems []Pr
 			e.audit(d, p.Number, e.actor, "phase start", "", err, "")
 		}
 	}()
+	if err := inSlot(p, e.now()); err != nil {
+		return nil, err
+	}
 	c, err := e.client()
 	if err != nil {
 		return nil, err
@@ -745,6 +883,20 @@ func (e *Engine) StartPhase(ctx context.Context, remove []string) (problems []Pr
 		e.startRunner(d)
 	}
 	return nil, nil
+}
+
+// inSlot refuses to start a scheduled phase outside its planned time.
+func inSlot(p *Phase, now time.Time) error {
+	if p.PlannedStart == nil || p.StartBy == nil {
+		return nil
+	}
+	if now.Before(*p.PlannedStart) {
+		return fmt.Errorf("phase %d is planned for %s and cannot start before then", p.Number, stamp(p.PlannedStart))
+	}
+	if now.After(*p.StartBy) {
+		return fmt.Errorf("phase %d had to start by %s: re-plan the remaining phases", p.Number, stamp(p.StartBy))
+	}
+	return nil
 }
 
 // End ends the active drill. With a phase in progress, mode chooses between

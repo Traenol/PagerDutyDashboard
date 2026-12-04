@@ -34,7 +34,7 @@
   label.check{font-weight:400;margin:2px 0} #d-teams{max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:6px;padding:8px}
   .card.static{cursor:default} .chip{display:inline-block;padding:1px 8px;border-radius:10px;font-weight:600;background:var(--nabg);color:var(--na)}
   .chip.red{background:var(--redbg);color:var(--red)} .chip.amber{background:var(--amberbg);color:var(--amber)} .chip.green{background:var(--greenbg);color:var(--green)}
-  .btns button{margin:0 8px 6px 0} dialog{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:10px;max-width:640px;padding:0 20px}
+  label.day{display:inline-block;margin-right:12px} .btns button{margin:0 8px 6px 0} dialog{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:10px;max-width:640px;padding:0 20px}
   dialog::backdrop{background:rgba(0,0,0,.5)} select{padding:6px;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:6px}
 </style>
 </head>
@@ -68,6 +68,30 @@
       <div><label for="d-from">PagerDuty user email <small>(creates and resolves the incidents)</small></label><input type="text" id="d-from" autocomplete="off"></div>
     </div>
     <div class="muted" id="d-preview"></div>
+    <label for="d-mode">Schedule <small>(dates and times use the Settings time zone)</small></label>
+    <select id="d-mode">
+      <option value="">No schedule: start phases at any time</option>
+      <option value="24x7">24x7 between two dates</option>
+      <option value="weekly">Chosen weekdays and hours</option>
+      <option value="exact">Exact windows</option>
+    </select>
+    <div id="d-sched" class="hide">
+      <div class="row">
+        <div><label for="d-sdate">Start date (MM-DD-YYYY)</label><input type="text" id="d-sdate"></div>
+        <div><label for="d-edate">End date (MM-DD-YYYY, inclusive)</label><input type="text" id="d-edate"></div>
+      </div>
+      <div id="d-weekly" class="hide">
+        <label>Days</label>
+        <div id="d-days"><label class="check day"><input type="checkbox" value="0"> Sun</label><label class="check day"><input type="checkbox" value="1" checked> Mon</label><label class="check day"><input type="checkbox" value="2" checked> Tue</label><label class="check day"><input type="checkbox" value="3" checked> Wed</label><label class="check day"><input type="checkbox" value="4" checked> Thu</label><label class="check day"><input type="checkbox" value="5" checked> Fri</label><label class="check day"><input type="checkbox" value="6"> Sat</label></div>
+        <label for="d-ranges">Time ranges <small>(one per line, 24-hour HH:MM-HH:MM, at least 90 minutes)</small></label>
+        <textarea id="d-ranges" style="min-height:60px">09:00-17:00</textarea>
+      </div>
+      <div id="d-exact" class="hide">
+        <label for="d-windows">Windows <small>(one per line: MM-DD-YYYY HH:MM-HH:MM, at least 90 minutes)</small></label>
+        <textarea id="d-windows"></textarea>
+      </div>
+      <div class="muted">Each phase takes a 2-hour slot and must be started by hand within 30 minutes of its planned time.</div>
+    </div>
     <label class="check"><input type="checkbox" id="d-dry" checked> Dry run (show the plan only; no changes in PagerDuty)</label>
     <p><button class="act" id="d-generate">Generate plan</button></p>
   </div>

@@ -34,7 +34,9 @@ The **Responder Drill** tab pages on-call responders through temporary PagerDuty
 
 **Flow**
 1. Generate a plan (try **Dry run** first: read-only calls, nothing saved except an audit entry). Name placeholders: `<RunLabel>`, `<EPName>`, `<TeamName>`.
-2. Review, then **Approve**. Phases hold up to 20 escalation policies, and no user is in two policies of one phase. On-call means anyone on call from now through the next 90 minutes.
+2. Review, then **Approve**. Phases hold up to 20 escalation policies, and no user is in two policies of one phase. Without a schedule, on-call means anyone on call from now through the next 90 minutes.
+   - **Schedule (optional):** pick a start and end date (up to 90 days) and either 24x7, chosen weekdays and hours, or exact windows, in the Settings time zone. Windows are cut into 2-hour slots. Each policy is placed in a slot using who is on call then, so nobody is in two policies of one phase, and the plan favours reaching as many different people as possible: level 1 on-calls first, then all levels, then fewer phases. If everything does not fit, no plan is made.
+   - A scheduled phase is still started by hand, from its planned time until 30 minutes after. If a slot is missed, **Re-plan remaining phases** (where the end date can be extended) and approve again.
 3. **Start** each phase by hand. On-calls are checked again first; if they changed, nothing is created.
 4. Each policy gets a temporary high-urgency service (no integrations) and one incident. Service timeouts are left at PagerDuty's defaults, and escalation is not touched.
 5. After 90 minutes: data is gathered and saved, the report is built and saved, open incidents are resolved, and the services are deleted.

@@ -271,6 +271,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	a.drill.timeZone = func() string { return a.store.Get().TimeZone }
 	a.drill.thresholds = func() (float64, float64) {
 		s := a.store.Get()
 		return s.RedBelow, s.AmberBelow

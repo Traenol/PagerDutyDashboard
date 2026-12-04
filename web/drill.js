@@ -72,6 +72,26 @@
     $('d-preview').textContent = name.trim() ? 'Preview: ' + name : 'The convention is empty.';
   }
 
+  const lineList = id => $(id).value.split('\n').map(s => s.trim()).filter(Boolean);
+  function schedule() {
+    return { mode: $('d-mode').value, start_date: $('d-sdate').value.trim(), end_date: $('d-edate').value.trim(),
+      days: [...document.querySelectorAll('#d-days input:checked')].map(i => +i.value), ranges: lineList('d-ranges'), windows: lineList('d-windows') };
+  }
+  function showSchedule() {
+    const m = $('d-mode').value;
+    $('d-sched').classList.toggle('hide', !m);
+    $('d-weekly').classList.toggle('hide', m !== 'weekly');
+    $('d-exact').classList.toggle('hide', m !== 'exact');
+  }
+
+  // where "now" falls relative to a scheduled phase's start window
+  function slotState(p) {
+    if (!p || !p.planned_start) return '';
+    const now = Date.now() + skew;
+    return now < new Date(p.planned_start) ? 'early' : now > new Date(p.start_by) ? 'missed' : 'open';
+  }
+  const planned = p => p && p.planned_start ? when(p.planned_start) : '';
+
   // ---- drill view ----
   function render() {
     if (!st) return;
@@ -80,7 +100,7 @@
     $('d-new').classList.toggle('hide', !showForm);
     if (showForm && !$('v-drill').classList.contains('hide')) loadTeams();
 
-    const key = JSON.stringify([d, st.active_id, st.history, dry, busy]);
+    const key = JSON.stringify([d, st.active_id, st.history, dry, busy, d && (d.phases || []).map(slotState)]);
     if (key !== shown) { // redraw only on change, to keep scroll positions
       shown = key;
       const scroll = [...document.querySelectorAll('#d-view .tw')].map(e => e.scrollTop);
@@ -97,13 +117,14 @@
     const next = phases.find(p => p.status === 'pending');
     const ran = phases.some(p => p.status !== 'pending');
     const off = busy || !!d.ending;
+    const slot = slotState(next);
     const status = dry ? 'dry run (nothing was created or saved)' : d.ending ? 'ending…' : d.status;
 
     let buttons = '';
     if (dry) buttons = btn('close-dry', 'Close dry run');
     else if (live) {
       if (d.status === 'awaiting approval') buttons = btn('approve', 'Approve plan', 'act', off) + btn('regenerate', 'Regenerate', 'sec', off) + (ran ? '' : btn('discard', 'Discard', 'sec', off));
-      if (d.status === 'approved') buttons = btn('start', next ? `Start phase ${next.number}` : 'Start phase', 'act', off || !!running || !next) + btn('replan', 'Re-plan remaining phases', 'sec', off || !!running || !next);
+      if (d.status === 'approved') buttons = btn('start', next ? `Start phase ${next.number}` : 'Start phase', 'act', off || !!running || !next || slot === 'early' || slot === 'missed') + btn('replan', 'Re-plan remaining phases', 'sec', off || !!running || !next);
       if (d.status !== 'planning' && (ran || d.status === 'approved')) buttons += btn('end', 'End drill', 'sec', off);
     }
     buttons += btn('x-plan', 'Export plan');
@@ -111,12 +132,20 @@
 
     let html = `<div class="box"><h3 style="margin-top:0">Drill ${dry ? 'preview' : esc(d.id)} — ${esc(status)}</h3>
       <div class="muted">Teams: ${esc((d.config.team_names || []).join(', '))} · Names: <code>${esc(d.config.name_template)}</code> · Run label: ${esc(d.config.run_label || '—')} · From: ${esc(d.config.from_email || '—')}</div>
+      ${d.config.schedule ? `<div class="muted">Schedule: ${esc(scheduleText(d.config.schedule))}</div>` : ''}
+      ${live && !running && next && next.planned_start ? `<div class="${slot === 'missed' ? 'err' : ''}">Next: phase ${next.number}, planned ${esc(planned(next))}, start by ${esc(when(next.start_by))}${slot === 'missed' ? ' — this slot was missed. Re-plan the remaining phases.' : slot === 'open' ? ' — open now' : ' — not open yet'}</div>` : ''}
       ${d.end_note ? `<div>${esc(d.end_note)}</div>` : ''}${d.error ? `<div class="err">Problem: ${esc(d.error)}</div>` : ''}
       ${busy ? '<div class="muted">Working…</div>' : ''}<p class="btns">${buttons}</p></div>`;
     if (running) html += runningHTML(d, running);
     if (!dry) html += reportHTML(d);
     html += planHTML(d);
     return html;
+  }
+
+  function scheduleText(s) {
+    const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const detail = s.mode === 'weekly' ? `${(s.days || []).map(d => days[d]).join(', ')} ${(s.ranges || []).join(', ')}` : s.mode === 'exact' ? (s.windows || []).join('; ') : '24x7';
+    return `${s.start_date} to ${s.end_date}, ${detail} (${s.time_zone})`;
   }
 
   function runningHTML(d, p) {
@@ -131,7 +160,7 @@
 
   function reportHTML(d) {
     const r = d.report;
-    const phaseList = table(['Phase', 'Status', 'EPs', 'Incidents', 'Started', 'Ended'], (d.phases || []).map(p => [p.number, esc(p.status), p.ep_ids.length, (p.items || []).filter(i => i.incident_id).length, esc(when(p.started_at)), esc(when(p.ended_at))]), 'No phases');
+    const phaseList = table(['Phase', 'Planned', 'Status', 'EPs', 'Incidents', 'Started', 'Ended'], (d.phases || []).map(p => [p.number, esc(planned(p) || '—'), esc(p.status), p.ep_ids.length, (p.items || []).filter(i => i.incident_id).length, esc(when(p.started_at)), esc(when(p.ended_at))]), 'No phases');
     if (!r) return `<div class="box">${phaseList}</div>`;
     const o = r.overall;
     const grade = v => v == null ? 'na' : v < r.red_below ? 'red' : v < r.amber_below ? 'amber' : 'green';
@@ -160,10 +189,12 @@
     const phases = d.phases || [];
     return `<div class="box"><h3 style="margin-top:0">Drill plan</h3>
       <p>${phases.length} phases: ${phases.map(p => `phase ${p.number} has ${p.ep_ids.length}`).join(', ') || 'none'} · ${failed.length} failed EPs · seed ${esc(d.plan.seed)}${d.plan.approved_at ? ' · approved ' + esc(when(d.plan.approved_at)) : ''}</p>
+      ${d.plan.coverage ? `<p><b>${esc(d.plan.coverage)}</b></p>` : ''}
+      ${d.config.schedule ? `<h4>Phase times</h4>${table(['Phase', 'Planned start', 'Start no later than', 'EPs'], phases.map(p => [p.number, esc(planned(p)), esc(when(p.start_by)), p.ep_ids.length]))}` : ''}
       ${(d.plan.notes || []).length ? `<h4>Why some phases are short</h4><div class="tw">${d.plan.notes.map(n => `<div>${esc(n)}</div>`).join('')}</div>` : ''}
       <h4>Failed escalation policies</h4>${table(['Escalation policy', 'Team', 'Reason'], failed.map(e => [link(e.url, e.name), esc(e.team_name), esc(e.fail_reason)]))}
-      <h4>All escalation policies</h4>${table(['Phase', 'Escalation policy', 'Team', 'Service to be created', 'Users who could be paged'],
-        eps.map(e => [e.fail_reason ? '<span class="err">failed</span>' : e.phase, link(e.url, e.name), esc(e.team_name), esc(e.fail_reason ? '' : e.service_name), esc((e.users || []).map(u => u.name).join(', '))]))}</div>`;
+      <h4>All escalation policies</h4>${table(['Phase', 'Escalation policy', 'Team', 'Service to be created', ...(d.config.schedule ? ['Level 1'] : []), 'Users who could be paged'],
+        eps.map(e => [e.fail_reason ? '<span class="err">failed</span>' : e.phase, link(e.url, e.name), esc(e.team_name), esc(e.fail_reason ? '' : e.service_name), ...(d.config.schedule ? [esc((e.primary || []).map(u => u.name).join(', '))] : []), esc((e.users || []).map(u => u.name).join(', '))]))}</div>`;
   }
 
   function tick() {
@@ -188,7 +219,7 @@
   const actions = {
     async approve(d) {
       const c = await ask('Approve this drill plan?', `<p><b>This drill sends real pages to real people.</b></p><ul><li>Teams: ${esc(d.config.team_names.join(', '))}</li>
-        <li>Naming convention: <code>${esc(d.config.name_template)}</code></li><li>Phases: ${d.phases.length}</li></ul><p>Phase membership is locked once approved.</p>`, [['yes', 'Approve: real pages will go out', 'act']]);
+        <li>Naming convention: <code>${esc(d.config.name_template)}</code></li><li>Phases: ${d.phases.length}</li>${d.config.schedule && d.phases.length ? `<li>First planned ${esc(planned(d.phases.find(p => p.status === 'pending')))}, last ${esc(planned(d.phases[d.phases.length - 1]))}. Each is started by hand.</li>` : ''}</ul><p>Phase membership is locked once approved.</p>`, [['yes', 'Approve: real pages will go out', 'act']]);
       if (c === 'yes') call('approve', { seed: d.plan.seed, confirm: true });
     },
     regenerate() { call('regenerate'); },
@@ -197,7 +228,13 @@
       const p = d.phases.find(p => p.status === 'pending');
       if (await ask(`Start phase ${p.number}?`, `<p><b>${p.ep_ids.length} escalation policies will be paged now.</b></p>`, [['yes', 'Start and page', 'act']]) === 'yes') startPhase();
     },
-    async replan() { if (await ask('Re-plan remaining phases?', '<p>All unrun escalation policies are planned again and the plan must be approved again.</p>', [['yes', 'Re-plan', 'act']]) === 'yes') call('replan'); },
+    async replan(d) {
+      const s = d.config.schedule;
+      const fields = !s ? '' : `<label for="r-edate">End date (MM-DD-YYYY)</label><input type="text" id="r-edate" value="${esc(s.end_date)}">` +
+        (s.mode === 'exact' ? `<label for="r-windows">Windows</label><textarea id="r-windows">${esc((s.windows || []).join('\n'))}</textarea>` : '');
+      if (await ask('Re-plan remaining phases?', '<p>All unrun escalation policies are planned again and the plan must be approved again.</p>' + fields, [['yes', 'Re-plan', 'act']]) !== 'yes') return;
+      call('replan', s ? { schedule: { ...s, end_date: $('r-edate').value.trim(), windows: $('r-windows') ? lineList('r-windows') : s.windows } } : {});
+    },
     async end(d) {
       const running = d.phases.find(p => ['creating', 'waiting', 'reviewing'].includes(p.status));
       const choices = !running ? [['review', 'End drill', 'act']]
@@ -215,6 +252,8 @@
   $('d-view').addEventListener('change', e => { if (e.target.id === 'd-hist') { viewId = e.target.value; dry = false; shown = ''; refresh(); } });
 
   $('d-new').addEventListener('input', preview);
+  $('d-mode').onchange = showSchedule;
+  showSchedule();
 
   // setting .checked fires no input event, so refresh the preview by hand
   const checkAll = on => { document.querySelectorAll('#d-teams input').forEach(i => i.checked = on); preview(); };
@@ -223,7 +262,7 @@
   $('d-generate').onclick = async () => {
     const isDry = $('d-dry').checked;
     $('d-generate').disabled = true; $('d-generate').textContent = 'Generating plan…';
-    const ok = await call('plan', { team_ids: picked().map(i => i.value), name_template: $('d-template').value, run_label: $('d-label').value, from_email: $('d-from').value, dry_run: isDry });
+    const ok = await call('plan', { team_ids: picked().map(i => i.value), name_template: $('d-template').value, run_label: $('d-label').value, from_email: $('d-from').value, dry_run: isDry, schedule: schedule() });
     $('d-generate').disabled = false; $('d-generate').textContent = 'Generate plan';
     if (ok) { dry = isDry; viewId = ''; shown = ''; refresh(); }
   };

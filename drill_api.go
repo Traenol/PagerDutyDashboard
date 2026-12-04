@@ -138,8 +138,8 @@ func (e *Engine) register(mux *http.ServeMux) {
 	post("regenerate", func(w http.ResponseWriter, r *http.Request, _ drillBody) {
 		reply(w, ok, e.Regenerate(r.Context()))
 	})
-	post("replan", func(w http.ResponseWriter, r *http.Request, _ drillBody) {
-		reply(w, ok, e.Replan(r.Context()))
+	post("replan", func(w http.ResponseWriter, r *http.Request, b drillBody) {
+		reply(w, ok, e.Replan(r.Context(), b.Schedule))
 	})
 	post("discard", func(w http.ResponseWriter, r *http.Request, _ drillBody) {
 		reply(w, ok, e.Discard())
