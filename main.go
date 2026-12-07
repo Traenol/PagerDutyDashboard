@@ -42,6 +42,7 @@ func (j *job) logf(s string) {
 type app struct {
 	drill   *Engine
 	reviews *ReviewStore
+	history *HistoryStore
 	store   *Store
 	env     map[string]string
 	job     job
@@ -107,6 +108,35 @@ func (a *app) settingsOut() map[string]any {
 	}
 	s.APIKey = ""
 	return map[string]any{"settings": s, "key_hint": masked, "key_source": src}
+}
+
+// saveHistory records rep, with the review decisions applied, as the snapshot
+// of the day it ran. A failure is logged; the review itself still stands.
+// The caller holds a.job.mu.
+func (a *app) saveHistory(rep *Report) {
+	if a.history == nil || rep == nil {
+		return
+	}
+	if err := a.history.Save(a.reviews.Apply(rep)); err != nil {
+		log.Printf("burndown history: %v", err)
+		a.job.logs = append(a.job.logs, time.Now().Format("15:04:05")+"  Could not save burndown history: "+err.Error())
+	}
+}
+
+// burndown is the history of the season of the current report, or of the
+// season in Settings before any run.
+func (a *app) burndown() *Burndown {
+	if a.history == nil {
+		return nil
+	}
+	a.job.mu.Lock()
+	rep := a.job.report
+	a.job.mu.Unlock()
+	start, target := a.store.Get().SeasonStart, a.store.Get().TargetDate
+	if rep != nil && rep.SeasonStart != "" {
+		start, target = rep.SeasonStart, rep.TargetDate
+	}
+	return BuildBurndown(a.history.Season(start, target))
 }
 
 func (a *app) routes() http.Handler {
@@ -177,6 +207,7 @@ func (a *app) routes() http.Handler {
 				return
 			}
 			a.job.report = rep
+			a.saveHistory(rep)
 		}()
 		writeJSON(w, 202, map[string]string{"status": "started"})
 	})
@@ -232,7 +263,13 @@ func (a *app) routes() http.Handler {
 			writeJSON(w, 500, map[string]string{"error": "could not save: " + err.Error()})
 			return
 		}
+		a.job.mu.Lock()
+		a.saveHistory(rep) // the decision changes the day's numbers
+		a.job.mu.Unlock()
 		writeJSON(w, 200, map[string]any{"report": a.reviews.Apply(rep)})
+	})
+	mux.HandleFunc("/api/history", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, a.burndown())
 	})
 	mux.HandleFunc("/api/report.xlsx", func(w http.ResponseWriter, r *http.Request) {
 		a.job.mu.Lock()
@@ -242,7 +279,7 @@ func (a *app) routes() http.Handler {
 			http.Error(w, "run the review first", 409)
 			return
 		}
-		b, err := BuildWorkbook(a.reviews.Apply(rep))
+		b, err := BuildWorkbook(a.reviews.Apply(rep), a.burndown())
 		if err != nil {
 			http.Error(w, err.Error(), 500)
 			return
@@ -274,7 +311,11 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	a := &app{store: NewStore("settings.json"), env: env, reviews: reviews}
+	history, err := NewHistoryStore("readiness_history.json")
+	if err != nil {
+		log.Fatal(err)
+	}
+	a := &app{store: NewStore("settings.json"), env: env, reviews: reviews, history: history}
 	addr := "127.0.0.1:" + port
 	// take the port first: a second copy must not resume and run the same drill
 	ln, err := net.Listen("tcp", addr)

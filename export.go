@@ -51,7 +51,9 @@ func withReviewColumns(t Table, reviews []ReviewRow) Table {
 	return out
 }
 
-func BuildWorkbook(r *Report) ([]byte, error) {
+// BuildWorkbook builds the readiness workbook; burn, when given, adds the
+// burndown charts and their data.
+func BuildWorkbook(r *Report, burn *Burndown) ([]byte, error) {
 	f := excelize.NewFile()
 	defer f.Close()
 	head, _ := headStyle(f)
@@ -111,6 +113,9 @@ func BuildWorkbook(r *Report) ([]byte, error) {
 	_ = f.SetColWidth(sum, "B", "F", 16)
 	_ = f.SetColWidth(sum, "G", "H", 60)
 
+	if err := addBurndown(f, burn, head, title); err != nil {
+		return nil, err
+	}
 	wrap, _ := wrapStyle(f)
 	for _, m := range r.Metrics {
 		sh := m.Name

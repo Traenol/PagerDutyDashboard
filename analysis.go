@@ -45,6 +45,10 @@ type Report struct {
 	Serviceless []ServicelessEP `json:"serviceless"`
 	RedBelow    float64         `json:"red_below"`
 	AmberBelow  float64         `json:"amber_below"`
+	// for the burndown history: the day it ran and the season it covers
+	Day         string `json:"day"`          // YYYY-MM-DD in TimeZone
+	SeasonStart string `json:"season_start"` // MM-DD-YYYY
+	TargetDate  string `json:"target_date"`  // MM-DD-YYYY
 }
 
 type ServicelessEP struct {
@@ -956,6 +960,7 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 	rep := &Report{
 		Serviceless: serviceless,
 		GeneratedAt: now.Format("01-02-2006 15:04 MST"), TimeZone: s.TimeZone,
+		Day: now.Format(dayLayout), SeasonStart: s.SeasonStart, TargetDate: s.TargetDate,
 		Window:   fmt.Sprintf("%s → %s", fmtT(seasonStart), fmtT(targetEnd)),
 		RedBelow: s.RedBelow, AmberBelow: s.AmberBelow,
 		Counts: []string{
