@@ -383,15 +383,11 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 		sort.Strings(out)
 		return out
 	}
-	respTeams := map[string][]string{} // user -> responder team names
-	for i, t := range teams {
-		for _, m := range members[i] {
-			if m.Role == "observer" || !eligible[m.User.ID] {
-				continue
-			}
-			respTeams[m.User.ID] = append(respTeams[m.User.ID], t.Name)
-		}
-	}
+	eoTeams := toSet(s.EmailOnlyTeams)
+	// respTeams: every responder, with the teams that need SMS/phone/push
+	// (email-only teams left out, so a user only on those has none)
+	respTeams := responderTeams(teams, members, eligible, eoTeams)
+	emailOnlyN := 0
 	var respIDs []string
 	for id := range respTeams {
 		respIDs = append(respIDs, id)
@@ -401,15 +397,21 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 	readyN := 0
 	for _, id := range respIDs {
 		u := userByID[id]
+		if len(respTeams[id]) == 0 { // only on email-only teams
+			readyN++
+			emailOnlyN++
+			continue
+		}
 		if len(qualifying(u)) > 0 {
 			readyN++
 			continue
 		}
+		// listed with just the teams that need more than email
 		sort.Strings(respTeams[id])
 		nr.Rows = append(nr.Rows, []any{u.Name, u.Email, strings.Join(respTeams[id], "; "), notReadyReason(u)})
 	}
 	m1 := Metric{Key: "notification", Name: "Notification Readiness",
-		Definition: "Unique in-scope responders with at least one active high-urgency notification rule using SMS, phone or push.",
+		Definition: "Unique in-scope responders with at least one active high-urgency notification rule using SMS, phone or push. Email-only teams (set in Settings) need no such rule: a responder only on email-only teams counts as ready, and one also on other teams is checked and listed for those other teams only.",
 		Num:        float64(readyN), Den: float64(len(respIDs)), Unit: "responders", Tables: []Table{nr}}
 
 	// --- scope services / policies ---
@@ -885,7 +887,7 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 		} else {
 			var notReady []string
 			for u := range assigned {
-				if len(qualifying(userByID[u])) == 0 {
+				if !eoTeams[t.ID] && len(qualifying(userByID[u])) == 0 {
 					notReady = append(notReady, userByID[u].Name)
 				}
 			}
@@ -911,7 +913,7 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 		tt.Rows = append(tt.Rows, r.row)
 	}
 	m6 := Metric{Key: "team", Name: "Team Readiness", PassFail: true,
-		Definition: "Pass only when every team is 100% ready. A team is ready when it has at least 2 responders (managers count) and at least 1 manager, every escalation policy assigned to the team passes the Escalation Redundancy check, and every team member on those policies has a high-urgency SMS/phone/push notification rule. Team score = average of the three parts.",
+		Definition: "Pass only when every team is 100% ready. A team is ready when it has at least 2 responders (managers count) and at least 1 manager, every escalation policy assigned to the team passes the Escalation Redundancy check, and every team member on those policies has a high-urgency SMS/phone/push notification rule (an email-only team always passes this part). Team score = average of the three parts.",
 		Num:        float64(len(teams) - len(trows)), Den: float64(len(teams)), Unit: "teams fully ready", Tables: []Table{tt}}
 
 	rep := &Report{
@@ -921,7 +923,7 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 		Window:   fmt.Sprintf("%s → %s", fmtT(seasonStart), fmtT(targetEnd)),
 		RedBelow: s.RedBelow, AmberBelow: s.AmberBelow,
 		Counts: []string{
-			fmt.Sprintf("%d users loaded, %d responders in scope", len(allUsers), len(respIDs)),
+			fmt.Sprintf("%d users loaded, %d responders in scope (%d only on email-only teams, counted as notification ready)", len(allUsers), len(respIDs), emailOnlyN),
 			fmt.Sprintf("%d teams in scope, %d services in scope, %d policies", len(teams), len(svcTeams), len(polOrder)),
 			fmt.Sprintf("%d escalation policies on in-scope teams have no in-scope service; %d of them are included", len(serviceless), len(serviceless)-len(extraPols)),
 			fmt.Sprintf("Excluded: %d users, %d teams, %d services; team include list: %d", len(exUsers), len(s.ExcludedTeams), len(exSvcs), len(s.IncludedTeams)),
@@ -954,4 +956,27 @@ func addUser(m map[int]map[string]bool, lvl int, id string) {
 		m[lvl] = map[string]bool{}
 	}
 	m[lvl][id] = true
+}
+
+// responderTeams maps every responder (non-observer, eligible member of an
+// in-scope team) to the names of their teams that need an SMS, phone or push
+// rule. Email-only teams are left out, so a responder only on those maps to
+// an empty list: ready, and never listed as not ready.
+func responderTeams(teams []Team, members [][]Member, eligible, emailOnly map[string]bool) map[string][]string {
+	out := map[string][]string{}
+	for i, t := range teams {
+		for _, m := range members[i] {
+			if m.Role == "observer" || !eligible[m.User.ID] {
+				continue
+			}
+			if emailOnly[t.ID] {
+				if _, ok := out[m.User.ID]; !ok {
+					out[m.User.ID] = []string{}
+				}
+				continue
+			}
+			out[m.User.ID] = append(out[m.User.ID], t.Name)
+		}
+	}
+	return out
 }

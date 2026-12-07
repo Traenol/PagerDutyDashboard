@@ -157,7 +157,7 @@ func (a *app) routes() http.Handler {
 				return
 			}
 			in.ExcludedUsers, in.ExcludedTeams, in.ExcludedServices = cleanList(in.ExcludedUsers), cleanList(in.ExcludedTeams), cleanList(in.ExcludedServices)
-			in.IncludedTeams = cleanList(in.IncludedTeams)
+			in.IncludedTeams, in.EmailOnlyTeams = cleanList(in.IncludedTeams), cleanList(in.EmailOnlyTeams)
 			if in.IncludedEPs == nil { // chosen on the review page, not the Settings form
 				in.IncludedEPs = a.store.Get().IncludedEPs
 			}

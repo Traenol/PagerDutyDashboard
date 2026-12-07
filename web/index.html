@@ -132,6 +132,8 @@
       <div><label for="xt">Teams</label><textarea id="xt"></textarea></div>
       <div><label for="xs">Services</label><textarea id="xs"></textarea></div>
     </div>
+    <label for="eo">Email-only teams <small>(one team ID per line; these teams can only be notified by email, so they need no SMS/phone/push rule. A member also on other teams is still checked, and listed, for those other teams. They stay in every other metric)</small></label>
+    <textarea id="eo" style="min-height:60px"></textarea>
     <h3>Dates &amp; thresholds</h3>
     <div class="row">
       <div><label for="td">Target date (MM-DD-YYYY, through end of day)</label><input type="text" id="td"></div>
@@ -326,14 +328,14 @@ const lines=t=>t.split('\n').map(s=>s.trim()).filter(Boolean);
 async function loadSettings(){
   const d=await (await fetch('/api/settings')).json(), s=d.settings;
   $('keyinfo').textContent=d.key_source==='none'?'No API key configured.':`Using key ${d.key_hint} from ${d.key_source}.`;
-  $('it').value=(s.included_teams||[]).join('\n'); $('xu').value=(s.excluded_users||[]).join('\n'); $('xt').value=(s.excluded_teams||[]).join('\n'); $('xs').value=(s.excluded_services||[]).join('\n');
+  $('it').value=(s.included_teams||[]).join('\n'); $('xu').value=(s.excluded_users||[]).join('\n'); $('xt').value=(s.excluded_teams||[]).join('\n'); $('xs').value=(s.excluded_services||[]).join('\n'); $('eo').value=(s.email_only_teams||[]).join('\n');
   $('td').value=s.target_date; $('ss').value=s.season_start; $('tz').value=s.time_zone; $('rb').value=s.red_below; $('ab').value=s.amber_below; $('sb').checked=!!s.show_burndown;
   $('hw').value=(s.holiday_windows||[]).map(w=>[w.name,w.start,w.end].join(', ')).join('\n'); $('xr').value=(s.excluded_roles||[]).join('\n');
 }
 $('save').onclick=async()=>{
   const body={api_key:$('key').value.trim(),included_teams:lines($('it').value),excluded_users:lines($('xu').value),excluded_teams:lines($('xt').value),excluded_services:lines($('xs').value),
     target_date:$('td').value.trim(),season_start:$('ss').value.trim(),time_zone:$('tz').value.trim(),red_below:+$('rb').value,amber_below:+$('ab').value,show_burndown:$('sb').checked,
-    excluded_roles:lines($('xr').value),
+    excluded_roles:lines($('xr').value),email_only_teams:lines($('eo').value),
     holiday_windows:lines($('hw').value).map(l=>{const p=l.split(',').map(x=>x.trim());return{name:p[0],start:p[1],end:p[2]}})};
   $('saved').textContent='Saving…';
   try{

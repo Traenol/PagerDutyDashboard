@@ -22,6 +22,9 @@ type Settings struct {
 	ExcludedTeams    []string `json:"excluded_teams"`
 	ExcludedServices []string `json:"excluded_services"`
 	ExcludedRoles    []string `json:"excluded_roles"`
+	// EmailOnlyTeams: teams whose members can only be notified by email. Their
+	// members count as ready for notifications and are never listed as not ready.
+	EmailOnlyTeams []string `json:"email_only_teams"`
 	// IncludedEPs: escalation policies without an in-scope service that are
 	// counted in the readiness metrics anyway (chosen on the review page)
 	IncludedEPs    []string `json:"included_eps"`
