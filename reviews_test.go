@@ -100,3 +100,34 @@ func TestScheduleReviews(t *testing.T) {
 		t.Fatal("bad status accepted")
 	}
 }
+
+// A few minutes missing out of many hours must not read 100%; marking every
+// gap exempt does.
+func TestNoHundredPercentWhileHoursMissing(t *testing.T) {
+	for _, c := range []struct {
+		num, den, want float64
+	}{{749990, 750000, 99.9}, {749999.99, 750000, 99.9}, {750000, 750000, 100}, {749999.9995, 750000, 100}, {97.36, 100, 97.4}, {0, 0, 0}} {
+		if got := pct1(c.num, c.den); got != c.want {
+			t.Errorf("pct1(%v, %v) = %v, want %v", c.num, c.den, got, c.want)
+		}
+	}
+	st, err := NewReviewStore(filepath.Join(t.TempDir(), "r.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := []ReviewRow{{ID: "P1", missing: 0.1}, {ID: "P2", missing: 0.2}}
+	rep := &Report{RedBelow: 60, AmberBelow: 95, Metrics: []Metric{{Key: "completeness", Num: 1e6, Den: 1e6, Pct: 99.9, Status: "green",
+		Reviews: rows, rawNum: 1e6 - 0.3, rawDen: 1e6, Tables: []Table{{Columns: []string{"Policy"}, Rows: [][]any{{"one"}, {"two"}}}}}}}
+	if err := st.Set(rows[0], reviewExempt, "me"); err != nil {
+		t.Fatal(err)
+	}
+	if m := st.Apply(rep).Metrics[0]; m.Pct != 99.9 {
+		t.Fatalf("one gap still pending: %v", m.Pct)
+	}
+	if err := st.Set(rows[1], reviewExempt, "me"); err != nil {
+		t.Fatal(err)
+	}
+	if m := st.Apply(rep).Metrics[0]; m.Pct != 100 {
+		t.Fatalf("all gaps exempt: %v", m.Pct)
+	}
+}

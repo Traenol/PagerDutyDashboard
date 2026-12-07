@@ -56,7 +56,7 @@ func pctFromRemaining(key string, rem, total float64) float64 {
 	if total <= 0 {
 		return 0
 	}
-	return round1(pctOf(total-rem, total))
+	return pct1(total-rem, total)
 }
 
 // parseReportXLSX reads the Summary sheet of a readiness report exported by

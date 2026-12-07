@@ -141,7 +141,7 @@ func (st *ReviewStore) Apply(r *Report) *Report {
 			continue
 		}
 		m.Num = round1(num)
-		m.Pct = round1(pctOf(num, m.rawDen))
+		m.Pct = pct1(num, m.rawDen)
 		m.Status = statusOf(Settings{RedBelow: r.RedBelow, AmberBelow: r.AmberBelow}, pctOf(num, m.rawDen), m.rawDen)
 		noun := "row"
 		if exempt > 1 {

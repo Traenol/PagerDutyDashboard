@@ -135,6 +135,16 @@ func pctOf(num, den float64) float64 {
 	return num / den * 100
 }
 
+// pct1 is num/den as a percentage to one decimal that never reads 100 while
+// anything is missing: 99.97% shows as 99.9%, not 100.0%.
+func pct1(num, den float64) float64 {
+	p := round1(pctOf(num, den))
+	if p >= 100 && num < den-0.001 { // the same tolerance as the coverage checks; it absorbs float error
+		return 99.9
+	}
+	return p
+}
+
 func statusOf(s Settings, pct, den float64) string {
 	switch {
 	case den == 0:
@@ -713,7 +723,7 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 			reqH += r
 			staffH += st
 			if st < r-0.001 {
-				hp.Rows = append(hp.Rows, []any{p.ep.Name, p.ep.HTMLURL, svcNames(p), weight(p), teamNames(p), w.Name, round1(r), round1(st), round1(pctOf(st, r)), fmtGaps(gaps(w.span, p.l1)), managers(p)})
+				hp.Rows = append(hp.Rows, []any{p.ep.Name, p.ep.HTMLURL, svcNames(p), weight(p), teamNames(p), w.Name, round1(r), round1(st), pct1(st, r), fmtGaps(gaps(w.span, p.l1)), managers(p)})
 				var sids []string
 				for sid := range p.l1Sched {
 					sids = append(sids, sid)
@@ -727,7 +737,7 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 	m3 := Metric{Key: "holiday", Name: "Holiday Coverage",
 		Definition: "Level-1 on-call hours staffed ÷ required hours inside the holiday windows, summed over policy × window pairs and weighted by the number of in-scope services on each policy (required = services × holiday hours). Deleted, missing or excluded-role users never count.",
 		Num:        round1(staffH), Den: round1(reqH), Unit: "hours",
-		Note:   fmt.Sprintf("Whole season %s to %s: %.1f%% covered", seasonStart.Format(dateLayout), targetEnd.Add(-time.Second).Format(dateLayout), pctOf(seasonStaff, seasonReq)),
+		Note:   fmt.Sprintf("Whole season %s to %s: %.1f%% covered", seasonStart.Format(dateLayout), targetEnd.Add(-time.Second).Format(dateLayout), pct1(seasonStaff, seasonReq)),
 		Tables: []Table{hp}, Reviews: holidayReviews, rawNum: staffH, rawDen: reqH}
 
 	// --- Metric 4: Schedule completeness (hours, by policy) ---
@@ -766,7 +776,7 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 		if sched == "" {
 			sched = "(none: no v3 schedule or user at level 1)"
 		}
-		sp.Rows = append(sp.Rows, []any{p.ep.Name, strings.Join(su, "; "), p.ep.HTMLURL, svcNames(p), weight(p), teamNames(p), sched, round1(n * reqHours), round1(n * cov), round1(pctOf(cov, reqHours)), fmtGaps(gaps(req, p.l1)), managers(p)})
+		sp.Rows = append(sp.Rows, []any{p.ep.Name, strings.Join(su, "; "), p.ep.HTMLURL, svcNames(p), weight(p), teamNames(p), sched, round1(n * reqHours), round1(n * cov), pct1(cov, reqHours), fmtGaps(gaps(req, p.l1)), managers(p)})
 		reviews = append(reviews, ReviewRow{ID: p.ep.ID, Status: reviewPending, policy: p.ep.Name, schedules: sids, missing: n * (reqHours - cov)})
 	}
 	m4 := Metric{Key: "completeness", Name: "Schedule Completeness",
@@ -908,8 +918,12 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 		},
 	}
 	for _, m := range []Metric{m1, m2, m3, m4, m6} {
-		m.Pct = round1(pctOf(m.Num, m.Den))
-		m.Status = statusOf(s, pctOf(m.Num, m.Den), m.Den)
+		num, den := m.Num, m.Den
+		if m.rawDen > 0 { // hours: Num and Den are rounded, and a gap of minutes would vanish
+			num, den = m.rawNum, m.rawDen
+		}
+		m.Pct = pct1(num, den)
+		m.Status = statusOf(s, pctOf(num, den), den)
 		if m.Info {
 			m.Status = "info"
 		}
