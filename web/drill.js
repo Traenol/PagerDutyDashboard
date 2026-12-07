@@ -120,10 +120,11 @@
     const slot = slotState(next);
     const status = dry ? 'dry run (nothing was created or saved)' : d.ending ? 'ending…' : d.status;
 
+    const pendingOverlaps = (d.plan.overlaps || []).filter(o => !o.accepted).length;
     let buttons = '';
     if (dry) buttons = btn('close-dry', 'Close dry run');
     else if (live) {
-      if (d.status === 'awaiting approval') buttons = btn('approve', 'Approve plan', 'act', off) + btn('regenerate', 'Regenerate', 'sec', off) + (ran ? '' : btn('discard', 'Discard', 'sec', off));
+      if (d.status === 'awaiting approval') buttons = btn('approve', 'Approve plan', 'act', off || pendingOverlaps > 0) + btn('regenerate', 'Regenerate', 'sec', off) + (ran ? '' : btn('discard', 'Discard', 'sec', off));
       if (d.status === 'approved') buttons = btn('start', next ? `Start phase ${next.number}` : 'Start phase', 'act', off || !!running || !next || slot === 'early' || slot === 'missed') + btn('replan', 'Re-plan remaining phases', 'sec', off || !!running || !next);
       if (d.status !== 'planning' && (ran || d.status === 'approved')) buttons += btn('end', 'End drill', 'sec', off);
     }
@@ -132,14 +133,55 @@
 
     let html = `<div class="box"><h3 style="margin-top:0">Drill ${dry ? 'preview' : esc(d.id)} — ${esc(status)}</h3>
       <div class="muted">Teams: ${esc((d.config.team_names || []).join(', '))} · Names: <code>${esc(d.config.name_template)}</code> · Run label: ${esc(d.config.run_label || '—')} · From: ${esc(d.config.from_email || '—')}</div>
+      <div class="muted">Phases: ${d.config.phase_count ? `exactly ${d.config.phase_count}, spread evenly` : 'as few as possible'} · up to ${d.config.phase_size || st.phase_size} policies per phase</div>
       ${d.config.schedule ? `<div class="muted">Schedule: ${esc(scheduleText(d.config.schedule))}</div>` : ''}
       ${live && !running && next && next.planned_start ? `<div class="${slot === 'missed' ? 'err' : ''}">Next: phase ${next.number}, planned ${esc(planned(next))}, start by ${esc(when(next.start_by))}${slot === 'missed' ? ' — this slot was missed. Re-plan the remaining phases.' : slot === 'open' ? ' — open now' : ' — not open yet'}</div>` : ''}
+      ${live && d.status === 'awaiting approval' && pendingOverlaps ? `<div class="err">${pendingOverlaps === 1 ? '1 overlap needs' : pendingOverlaps + ' overlaps need'} a decision before the plan can be approved (see Overlaps below).</div>` : ''}
       ${d.end_note ? `<div>${esc(d.end_note)}</div>` : ''}${d.error ? `<div class="err">Problem: ${esc(d.error)}</div>` : ''}
       ${busy ? '<div class="muted">Working…</div>' : ''}<p class="btns">${buttons}</p></div>`;
     if (running) html += runningHTML(d, running);
     if (!dry) html += reportHTML(d);
+    html += overlapHTML(d, live && d.status === 'awaiting approval' && !off);
     html += planHTML(d);
     return html;
+  }
+
+  // people who would be paged by more than one policy of a phase
+  function overlapHTML(d, editable) {
+    const os = d.plan.overlaps || [];
+    if (!os.length) return '';
+    const count = k => os.filter(o => o.kind === k).length;
+    const lvl = e => e.level1 ? 'level 1' : 'higher level';
+    // the policies involved, grouped by team, with their decisions
+    const eps = new Map();
+    for (const o of os) for (const e of o.eps) {
+      const cur = eps.get(e.ep_id) || { ...e, people: [], worst: 2 };
+      cur.people.push(`${o.user.name} (${lvl(e)}, phase ${o.phase})`);
+      cur.worst = Math.min(cur.worst, o.kind.startsWith('level 1 on more') ? 0 : o.kind.startsWith('level 1') ? 1 : 2);
+      eps.set(e.ep_id, cur);
+    }
+    const teams = new Map();
+    for (const e of eps.values()) { if (!teams.has(e.team_name)) teams.set(e.team_name, []); teams.get(e.team_name).push(e); }
+    const ids = list => esc(list.map(e => e.ep_id).join(','));
+    const act = (a, text, list, cls) => editable ? `<button class="${cls || 'sec'}" data-act="${a}" data-ids="${ids(list)}">${esc(text)}</button>` : '';
+    const teamRows = [...teams.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([team, list]) => {
+      const open = list.filter(e => !e.accepted);
+      return [esc(team), `${list.length - open.length} of ${list.length} accepted`,
+        (open.length ? act('ov-accept', 'Accept all for team', open) : '') + (list.length - open.length ? act('ov-undo', 'Undo all', list.filter(e => e.accepted)) : '')];
+    });
+    const epRows = [...eps.values()].sort((a, b) => a.worst - b.worst || a.team_name.localeCompare(b.team_name) || a.name.localeCompare(b.name)).map(e => [
+      esc(e.name), esc(e.team_name), esc(e.people.join('; ')),
+      e.accepted ? 'Accepted' : '<span class="err">Needs a decision</span>',
+      (e.accepted ? act('ov-undo', 'Undo', [e]) : act('ov-accept', 'Accept', [e], 'act')) + act('ov-remove', 'Remove from drill', [e])]);
+    return `<div class="box"><h3 style="margin-top:0">Overlaps</h3>
+      <p>${os.length === 1 ? '1 person' : os.length + ' people'} would be paged by more than one policy in the same phase, because the schedule has no arrangement without it.
+      Level 1 overlaps are avoided first, then level 1 with a higher level: <b>${count('level 1 on more than one policy')}</b> at level 1 on more than one policy,
+      <b>${count('level 1 on one policy, higher level on another')}</b> at level 1 and a higher level, <b>${count('higher levels only')}</b> at higher levels only.</p>
+      <p class="muted">To avoid them, re-plan with a later end date or more time windows. Otherwise accept each policy involved (one at a time or by team), or remove it from the drill; removed policies count as failed.</p>
+      <h4>By team</h4>${table(['Team', 'Decided', ''], teamRows)}
+      <h4>Policies</h4>${table(['Escalation policy', 'Team', 'Shared people', 'Decision', ''], epRows)}
+      <h4>People</h4>${table(['Phase', 'Planned start', 'Person', 'Kind', 'Policies'], os.map(o => [o.phase, esc(when(o.planned_start)), esc(o.user.name),
+        `<span class="${o.kind.startsWith('level 1 on more') ? 'err' : ''}">${esc(o.kind)}</span>`, o.eps.map(e => `${esc(e.name)} <small>(${esc(e.team_name)}, ${lvl(e)})</small>`).join('<br>')]))}</div>`;
   }
 
   function scheduleText(s) {
@@ -206,27 +248,17 @@
   setInterval(tick, 1000);
 
   // ---- actions ----
-  async function startPhase(remove) {
-    const res = await call('start', { remove: remove || [] });
-    if (!res || !res.problems || !res.problems.length) return;
-    const choice = await ask('Phase not started — nothing was created',
-      `<p>On-call assignments changed since the plan was made:</p><ul>${res.problems.map(p => `<li><b>${esc(p.ep_name)}</b>: ${esc(p.reason)} — ${esc(p.detail)}</li>`).join('')}</ul>`,
-      [['remove', 'Remove these EPs (counted as failed) and run the rest', 'act'], ['replan', 'Re-plan remaining phases']]);
-    if (choice === 'remove') startPhase(res.problems.map(p => p.ep_id));
-    if (choice === 'replan') call('replan');
-  }
-
   const actions = {
     async approve(d) {
       const c = await ask('Approve this drill plan?', `<p><b>This drill sends real pages to real people.</b></p><ul><li>Teams: ${esc(d.config.team_names.join(', '))}</li>
-        <li>Naming convention: <code>${esc(d.config.name_template)}</code></li><li>Phases: ${d.phases.length}</li>${d.config.schedule && d.phases.length ? `<li>First planned ${esc(planned(d.phases.find(p => p.status === 'pending')))}, last ${esc(planned(d.phases[d.phases.length - 1]))}. Each is started by hand.</li>` : ''}</ul><p>Phase membership is locked once approved.</p>`, [['yes', 'Approve: real pages will go out', 'act']]);
+        <li>Naming convention: <code>${esc(d.config.name_template)}</code></li><li>Phases: ${d.phases.length}</li>${(d.plan.overlaps || []).length ? `<li><b>${d.plan.overlaps.length === 1 ? '1 person' : d.plan.overlaps.length + ' people'} may be paged by more than one policy in the same phase</b> (accepted overlaps).</li>` : ''}${d.config.schedule && d.phases.length ? `<li>First planned ${esc(planned(d.phases.find(p => p.status === 'pending')))}, last ${esc(planned(d.phases[d.phases.length - 1]))}. Each is started by hand.</li>` : ''}</ul><p>Phase membership is locked once approved.</p>`, [['yes', 'Approve: real pages will go out', 'act']]);
       if (c === 'yes') call('approve', { seed: d.plan.seed, confirm: true });
     },
     regenerate() { call('regenerate'); },
     async discard() { if (await ask('Discard this drill?', '<p>Nothing has been run.</p>', [['yes', 'Discard', 'act']]) === 'yes') call('discard'); },
     async start(d) {
       const p = d.phases.find(p => p.status === 'pending');
-      if (await ask(`Start phase ${p.number}?`, `<p><b>${p.ep_ids.length} escalation policies will be paged now.</b></p>`, [['yes', 'Start and page', 'act']]) === 'yes') startPhase();
+      if (await ask(`Start phase ${p.number}?`, `<p><b>${p.ep_ids.length} escalation policies will be paged now.</b> On-calls are not checked again: responders may get several pages at once.</p>`, [['yes', 'Start and page', 'act']]) === 'yes') call('start');
     },
     async replan(d) {
       const s = d.config.schedule;
@@ -243,12 +275,17 @@
       const mode = await ask('End this drill?', '<p>The drill becomes read-only and unused escalation policies are not run.</p>', choices);
       if (mode) call('end', { mode });
     },
+    'ov-accept'(d, ids) { call('overlap', { action: 'accept', ep_ids: ids }); },
+    'ov-undo'(d, ids) { call('overlap', { action: 'undo', ep_ids: ids }); },
+    async 'ov-remove'(d, ids) {
+      if (await ask('Remove from the drill?', '<p>The policy is not drilled and counts as a failed escalation policy. This cannot be undone without regenerating the plan.</p>', [['yes', 'Remove', 'act']]) === 'yes') call('overlap', { action: 'remove', ep_ids: ids });
+    },
     'close-dry'() { dry = false; shown = ''; refresh(); },
     'x-plan'(d) { location.href = `/api/drill/plan.xlsx?id=${encodeURIComponent(d.id)}${dry ? '&dry=1' : ''}`; },
     'x-report'(d) { location.href = `/api/drill/report.xlsx?id=${encodeURIComponent(d.id)}`; },
   };
 
-  $('d-view').addEventListener('click', e => { const a = e.target.dataset.act; if (a && st.drill) actions[a](st.drill); });
+  $('d-view').addEventListener('click', e => { const a = e.target.dataset.act; if (a && st.drill) actions[a](st.drill, (e.target.dataset.ids || '').split(',').filter(Boolean)); });
   $('d-view').addEventListener('change', e => { if (e.target.id === 'd-hist') { viewId = e.target.value; dry = false; shown = ''; refresh(); } });
 
   $('d-new').addEventListener('input', preview);
@@ -260,9 +297,13 @@
   $('d-all').onclick = () => checkAll(true);
   $('d-none').onclick = () => checkAll(false);
   $('d-generate').onclick = async () => {
+    for (const id of ['d-count', 'd-size']) {
+      const v = $(id).value.trim();
+      if (v && !/^[1-9][0-9]*$/.test(v)) { fail(`${id === 'd-count' ? 'Number of phases' : 'Policies per phase'} must be a whole number above 0, or blank.`); return; }
+    }
     const isDry = $('d-dry').checked;
     $('d-generate').disabled = true; $('d-generate').textContent = 'Generating plan…';
-    const ok = await call('plan', { team_ids: picked().map(i => i.value), name_template: $('d-template').value, run_label: $('d-label').value, from_email: $('d-from').value, dry_run: isDry, schedule: schedule() });
+    const ok = await call('plan', { team_ids: picked().map(i => i.value), name_template: $('d-template').value, run_label: $('d-label').value, from_email: $('d-from').value, dry_run: isDry, schedule: schedule(), phase_count: +$('d-count').value.trim() || 0, phase_size: +$('d-size').value.trim() || 0 });
     $('d-generate').disabled = false; $('d-generate').textContent = 'Generate plan';
     if (ok) { dry = isDry; viewId = ''; shown = ''; refresh(); }
   };

@@ -56,7 +56,7 @@ func TestSchedulePrefersNewResponders(t *testing.T) {
 	eps := []*PlanEP{{EPID: "A", Name: "A"}, {EPID: "B", Name: "B"}, {EPID: "C", Name: "C"}, {EPID: "D", Name: "D"}}
 	for seed := uint64(0); seed < 10; seed++ {
 		plan := &Plan{Seed: seed}
-		phases, err := schedulePhases(plan, eps, nil, slots, spans, 1, 20)
+		phases, err := schedulePhases(plan, eps, nil, slots, spans, 1, 20, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -70,7 +70,7 @@ func TestSchedulePrefersNewResponders(t *testing.T) {
 	// a primary already paged in an earlier phase is not worth seeking again
 	done := []*PlanEP{{Primary: []UserRef{ann}, Users: []UserRef{ann}}}
 	one := []*PlanEP{{EPID: "A", Name: "A"}}
-	if _, err := schedulePhases(&Plan{}, one, done, slots, spans, 2, 20); err != nil || one[0].Primary[0] != bob {
+	if _, err := schedulePhases(&Plan{}, one, done, slots, spans, 2, 20, 0); err != nil || one[0].Primary[0] != bob {
 		t.Fatal(err, one[0].Primary)
 	}
 }
@@ -91,7 +91,7 @@ func TestScheduleRandomNeverOverlaps(t *testing.T) {
 			spans[id] = append(spans[id], onCallSpan{u, 1, day(4+d, 0, 0), day(5+d, 0, 0)})
 		}
 	}
-	phases, err := schedulePhases(&Plan{Seed: 1}, eps, nil, slots, spans, 1, 20)
+	phases, err := schedulePhases(&Plan{Seed: 1}, eps, nil, slots, spans, 1, 20, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestScheduleRandomNeverOverlaps(t *testing.T) {
 	if planned != 150 {
 		t.Fatal(planned)
 	}
-	if _, err := schedulePhases(&Plan{Seed: 1}, eps, nil, slots[:2], spans, 1, 20); err == nil || !strings.Contains(err.Error(), "do not fit") {
+	if _, err := schedulePhases(&Plan{Seed: 1}, eps, nil, slots[:2], spans, 1, 20, 0); err == nil || !strings.Contains(err.Error(), "do not fit") {
 		t.Fatal("expected a does-not-fit error, got", err)
 	}
 }
@@ -144,7 +144,7 @@ func TestScheduledDrillStartsOnlyInItsSlot(t *testing.T) {
 	}
 	for _, at := range []time.Time{day(4, 8, 59), day(4, 9, 31)} {
 		now = at
-		if _, err := e.StartPhase(ctx, nil); err == nil || m.writes() != 0 {
+		if err := e.StartPhase(ctx); err == nil || m.writes() != 0 {
 			t.Fatal("started outside the slot at", at)
 		}
 	}

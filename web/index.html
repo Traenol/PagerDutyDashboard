@@ -53,6 +53,7 @@
   <pre id="log" class="hide"></pre>
   <div class="cards" id="cards"></div>
   <div class="box hide" id="detail"></div>
+  <div class="box hide" id="svcless"></div>
 </section>
 <section id="v-drill" class="hide">
   <div id="d-offline" class="err"></div>
@@ -68,6 +69,10 @@
       <div><label for="d-from">PagerDuty user email <small>(creates and resolves the incidents)</small></label><input type="text" id="d-from" autocomplete="off"></div>
     </div>
     <div class="muted" id="d-preview"></div>
+    <div class="row">
+      <div><label for="d-count">Number of phases <small>(blank: as few as possible; set: exactly this many, spread evenly)</small></label><input type="text" id="d-count" inputmode="numeric"></div>
+      <div><label for="d-size">Policies per phase <small>(most in one phase; blank for 20)</small></label><input type="text" id="d-size" inputmode="numeric"></div>
+    </div>
     <label for="d-mode">Schedule <small>(dates and times use the Settings time zone)</small></label>
     <select id="d-mode">
       <option value="">No schedule: start phases at any time</option>
@@ -157,15 +162,44 @@ function render(){
   document.querySelectorAll('#cards .card').forEach(c=>c.onclick=()=>{selected=+c.dataset.i;render()});
   const m=report.metrics[selected];
   const tables=m.tables.map((t,ti)=>{
-    const rows=t.rows.slice(0,1000), rv=ti===0?m.reviews:null;
+    const all=t.rows||[], rows=all.slice(0,1000), rv=ti===0?m.reviews:null; // no rows arrive as null
     const pick=r=>`<td><select class="review" data-id="${esc(r.id)}" aria-label="Review status">${Object.entries(REVIEW).map(([k,v])=>`<option value="${k}" ${k===r.status?'selected':''}>${v}</option>`).join('')}</select>${r.note?`<div><small>${esc(r.note)}</small></div>`:''}</td>`;
-    return `<h4 style="margin-bottom:0">${esc(t.name)} <small>(${t.rows.length} rows${t.rows.length>1000?', first 1000 shown — full data in the Excel report':''})</small></h4>
+    return `<h4 style="margin-bottom:0">${esc(t.name)} <small>(${all.length} rows${all.length>1000?', first 1000 shown — full data in the Excel report':''})</small></h4>
     <div class="tw"><table><thead><tr>${rv?'<th>Review Status</th>':''}${t.columns.map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${
       rows.map((r,n)=>`<tr>${rv?pick(rv[n]):''}${r.map((v,i)=>t.columns[i].endsWith('URL')&&v?`<td>${String(v).split(';').map(u=>u.trim()).filter(u=>/^https:\/\//.test(u)).map((u,k,arr)=>`<a href="${esc(u)}" target="_blank" rel="noopener">Open${arr.length>1?' '+(k+1):''}</a>`).join(' ')}</td>`:`<td>${esc(v)}</td>`).join('')}</tr>`).join('')||`<tr><td colspan="${t.columns.length+(rv?1:0)}" class="muted">No rows</td></tr>`}</tbody></table></div>`}).join('');
   $('detail').classList.remove('hide');
   $('detail').innerHTML=`<h3 style="margin-top:0">${esc(m.name)}</h3><p class="muted">${esc(m.definition)}</p>`+(m.reviews?'<p class="muted">Review Status: <b>Exempt</b> rows count as 100% complete. New rows, and exempt or non-exempt ones whose policy gains a new schedule, show as Pending.</p><div id="review-err" class="err"></div>':'')+tables+`<p class="muted">${report.counts.map(esc).join(' · ')}</p>`;
   document.querySelectorAll('#detail select.review').forEach(s=>s.onchange=()=>saveReview(s));
   $('dl').disabled=false;
+  renderServiceless();
+}
+
+// escalation policies on in-scope teams with no in-scope service
+function renderServiceless(){
+  const list=report.serviceless||[], box=$('svcless');
+  box.classList.toggle('hide',!list.length);
+  if(!list.length) return;
+  const n=list.filter(e=>e.included).length;
+  box.innerHTML=`<h3 style="margin-top:0">Escalation policies without a service <small>(${list.length}; ${n} included)</small></h3>
+    <p class="muted">These policies belong to in-scope teams but no in-scope service uses them, so they are left out of the policy metrics. Check the ones to count: they are then included in every metric (Escalation Redundancy, Holiday Coverage, Schedule Completeness), with their team counted as one service for coverage hours.</p>
+    <p class="btns"><button class="sec" id="sl-all">Select all</button><button class="sec" id="sl-none">Select none</button><button class="act" id="sl-save">Save and re-run review</button> <span id="sl-status" class="muted"></span></p>
+    <div class="tw"><table><thead><tr><th>Include</th><th>Escalation policy</th><th>Team</th><th>Reason</th></tr></thead><tbody>${list.map(e=>`<tr>
+      <td><input type="checkbox" class="sl" value="${esc(e.ep_id)}" ${e.included?'checked':''} aria-label="Include ${esc(e.name)}"></td>
+      <td>${/^https:\/\//.test(e.url||'')?`<a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.name)}</a>`:esc(e.name)}</td><td>${esc(e.team_name)}</td><td>${esc(e.reason)}</td></tr>`).join('')}</tbody></table></div>`;
+  const boxes=()=>[...box.querySelectorAll('input.sl')];
+  const changed=()=>{$('sl-status').textContent=boxes().some(b=>b.checked!==list.find(e=>e.ep_id===b.value).included)?'Not saved yet.':''};
+  box.querySelectorAll('input.sl').forEach(b=>b.onchange=changed);
+  $('sl-all').onclick=()=>{boxes().forEach(b=>b.checked=true);changed()};
+  $('sl-none').onclick=()=>{boxes().forEach(b=>b.checked=false);changed()};
+  $('sl-save').onclick=async()=>{
+    $('sl-status').textContent='Saving…';
+    try{
+      const r=await fetch('/api/serviceless',{method:'PUT',headers:H,body:JSON.stringify({ids:boxes().filter(b=>b.checked).map(b=>b.value)})});
+      if(!r.ok){$('sl-status').textContent='Error: '+((await r.json()).error||r.status);return;}
+    }catch(e){$('sl-status').textContent='Error: could not reach the program (is it still running?)';return;}
+    $('sl-status').textContent='Saved. Re-running the review…';
+    $('run').click();
+  };
 }
 
 const REVIEW={pending:'Pending',exempt:'Exempt',non_exempt:'Non-Exempt'};

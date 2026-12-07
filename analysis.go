@@ -41,8 +41,20 @@ type Report struct {
 	Window      string   `json:"window"`
 	Counts      []string `json:"counts"`
 	Metrics     []Metric `json:"metrics"`
-	RedBelow    float64  `json:"red_below"`
-	AmberBelow  float64  `json:"amber_below"`
+	// escalation policies on in-scope teams that no in-scope service uses
+	Serviceless []ServicelessEP `json:"serviceless"`
+	RedBelow    float64         `json:"red_below"`
+	AmberBelow  float64         `json:"amber_below"`
+}
+
+type ServicelessEP struct {
+	EPID     string `json:"ep_id"`
+	Name     string `json:"name"`
+	URL      string `json:"url"`
+	TeamID   string `json:"team_id"`
+	TeamName string `json:"team_name"`
+	Reason   string `json:"reason"`
+	Included bool   `json:"included"` // chosen in Settings: counted in all metrics
 }
 
 // ---- time spans ----
@@ -191,6 +203,9 @@ type policyData struct {
 	schedCov  map[string][]span // schedule id -> level-1 spans of eligible users
 	services  []Service
 	l1Covered bool
+	// teamOnly is set for a policy without an in-scope service that was chosen
+	// to be counted: its team stands in for a service.
+	teamOnly []Ref
 }
 
 func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) (*Report, error) {
@@ -407,6 +422,9 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 		p.services = append(p.services, sv)
 	}
 	teamsOf := func(p *policyData) []Ref {
+		if p.teamOnly != nil {
+			return p.teamOnly
+		}
 		seen := map[string]bool{}
 		var out []Ref
 		for _, sv := range p.services {
@@ -443,6 +461,9 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 	}
 	managers := func(p *policyData) string { return mgrsOf(teamsOf(p)) }
 	svcNames := func(p *policyData) string {
+		if p.teamOnly != nil {
+			return "(no service: the team counts as one)"
+		}
 		var n []string
 		for _, sv := range p.services {
 			n = append(n, sv.Name)
@@ -450,15 +471,6 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 		sort.Strings(n)
 		return strings.Join(n, "; ")
 	}
-	// sort policies by team then name so each team's rows sit together
-	sort.Slice(polOrder, func(i, j int) bool {
-		a, b := pols[polOrder[i]], pols[polOrder[j]]
-		if ta, tb := teamNames(a), teamNames(b); ta != tb {
-			return ta < tb
-		}
-		return a.ep.Name < b.ep.Name
-	})
-	logf(fmt.Sprintf("In scope: %d services, %d escalation policies", len(svcTeams), len(polOrder)))
 	inTeams := map[string]bool{}
 	for _, t := range teams {
 		inTeams[t.ID] = true
@@ -474,6 +486,63 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 				break
 			}
 		}
+	}
+	// policies without an in-scope service: listed, and counted when chosen
+	incEPs := toSet(s.IncludedEPs)
+	anyService := map[string]bool{}
+	for _, sv := range allSvcs {
+		anyService[sv.EscalationPolicy.ID] = true
+	}
+	var serviceless []ServicelessEP
+	var unused []string
+	for _, id := range extraPols {
+		p := pols[id]
+		var tr []Ref
+		var names []string
+		for _, r := range p.ep.Teams {
+			if inTeams[r.ID] {
+				tr = append(tr, r)
+				names = append(names, r.Summary)
+			}
+		}
+		reason := "No service uses this policy"
+		if anyService[id] {
+			reason = "Its services are excluded or belong to teams out of scope"
+		}
+		row := ServicelessEP{EPID: id, Name: p.ep.Name, URL: p.ep.HTMLURL, TeamID: tr[0].ID, TeamName: strings.Join(names, "; "), Reason: reason, Included: incEPs[id]}
+		serviceless = append(serviceless, row)
+		if row.Included {
+			p.teamOnly = tr
+			polOrder = append(polOrder, id)
+		} else {
+			unused = append(unused, id)
+		}
+	}
+	extraPols = unused
+	sort.Slice(serviceless, func(i, j int) bool {
+		a, b := serviceless[i], serviceless[j]
+		if a.TeamName != b.TeamName {
+			return a.TeamName < b.TeamName
+		}
+		return a.Name < b.Name
+	})
+	// sort policies by team then name so each team's rows sit together
+	sort.Slice(polOrder, func(i, j int) bool {
+		a, b := pols[polOrder[i]], pols[polOrder[j]]
+		if ta, tb := teamNames(a), teamNames(b); ta != tb {
+			return ta < tb
+		}
+		return a.ep.Name < b.ep.Name
+	})
+	logf(fmt.Sprintf("In scope: %d services, %d escalation policies (%d of %d policies without a service included)", len(svcTeams), len(polOrder), len(serviceless)-len(extraPols), len(serviceless)))
+
+	// weight is how many services need a policy's coverage; a chosen policy
+	// without one counts its team as a single service
+	weight := func(p *policyData) float64 {
+		if p.teamOnly != nil {
+			return 1
+		}
+		return float64(len(p.services))
 	}
 
 	// --- on-call data (v3 schedules + direct user targets) ---
@@ -631,7 +700,7 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 	season := span{seasonStart, targetEnd}
 	for _, id := range polOrder {
 		p := pols[id]
-		n := float64(len(p.services)) // every in-scope service on the policy needs the coverage
+		n := weight(p) // every in-scope service on the policy needs the coverage
 		seasonReq += n * hoursOf([]span{season})
 		seasonStaff += n * hoursOf(clip(p.l1, season))
 		for _, w := range wins {
@@ -640,7 +709,7 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 			reqH += r
 			staffH += st
 			if st < r-0.001 {
-				hp.Rows = append(hp.Rows, []any{p.ep.Name, p.ep.HTMLURL, svcNames(p), len(p.services), teamNames(p), w.Name, round1(r), round1(st), round1(pctOf(st, r)), fmtGaps(gaps(w.span, p.l1)), managers(p)})
+				hp.Rows = append(hp.Rows, []any{p.ep.Name, p.ep.HTMLURL, svcNames(p), weight(p), teamNames(p), w.Name, round1(r), round1(st), round1(pctOf(st, r)), fmtGaps(gaps(w.span, p.l1)), managers(p)})
 				var sids []string
 				for sid := range p.l1Sched {
 					sids = append(sids, sid)
@@ -665,7 +734,7 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 	reviews := []ReviewRow{}
 	for _, id := range polOrder {
 		p := pols[id]
-		n := float64(len(p.services)) // every in-scope service on the policy needs the coverage
+		n := weight(p) // every in-scope service on the policy needs the coverage
 		cov := hoursOf(clip(p.l1, req))
 		reqAll += n * reqHours
 		covAll += n * cov
@@ -693,7 +762,7 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 		if sched == "" {
 			sched = "(none: no v3 schedule or user at level 1)"
 		}
-		sp.Rows = append(sp.Rows, []any{p.ep.Name, strings.Join(su, "; "), p.ep.HTMLURL, svcNames(p), len(p.services), teamNames(p), sched, round1(n * reqHours), round1(n * cov), round1(pctOf(cov, reqHours)), fmtGaps(gaps(req, p.l1)), managers(p)})
+		sp.Rows = append(sp.Rows, []any{p.ep.Name, strings.Join(su, "; "), p.ep.HTMLURL, svcNames(p), weight(p), teamNames(p), sched, round1(n * reqHours), round1(n * cov), round1(pctOf(cov, reqHours)), fmtGaps(gaps(req, p.l1)), managers(p)})
 		reviews = append(reviews, ReviewRow{ID: p.ep.ID, Status: reviewPending, policy: p.ep.Name, schedules: sids, missing: n * (reqHours - cov)})
 	}
 	m4 := Metric{Key: "completeness", Name: "Schedule Completeness",
@@ -885,12 +954,14 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 		Num:        float64(len(srows)), Den: float64(len(inScope)), Unit: "services need attention", Tables: []Table{sv}}
 
 	rep := &Report{
+		Serviceless: serviceless,
 		GeneratedAt: now.Format("01-02-2006 15:04 MST"), TimeZone: s.TimeZone,
 		Window:   fmt.Sprintf("%s → %s", fmtT(seasonStart), fmtT(targetEnd)),
 		RedBelow: s.RedBelow, AmberBelow: s.AmberBelow,
 		Counts: []string{
 			fmt.Sprintf("%d users loaded, %d responders in scope", len(allUsers), len(respIDs)),
 			fmt.Sprintf("%d teams in scope, %d services in scope, %d policies", len(teams), len(svcTeams), len(polOrder)),
+			fmt.Sprintf("%d escalation policies on in-scope teams have no in-scope service; %d of them are included", len(serviceless), len(serviceless)-len(extraPols)),
 			fmt.Sprintf("Excluded: %d users, %d teams, %d services; team include list: %d", len(exUsers), len(s.ExcludedTeams), len(exSvcs), len(s.IncludedTeams)),
 		},
 	}

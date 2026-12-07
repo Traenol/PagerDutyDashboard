@@ -1,8 +1,10 @@
 package main
 
 // Scheduled drills: turn a date range and time windows into phase slots, then
-// place each escalation policy in a slot so that nobody is in two policies of one
-// phase and as many different responders as possible are reached over the drill.
+// place each escalation policy in a slot. Nobody is put in two policies of one
+// phase unless the schedule leaves no other way; then the overlap is kept to
+// higher escalation levels where possible. After that, the plan reaches as many
+// different responders as possible over the drill.
 
 import (
 	"errors"
@@ -203,30 +205,78 @@ func (sc *Schedule) String() string {
 // ---- placement ----
 
 // seat is who a policy would page if it ran in a particular slot.
-type seat struct{ users, primary []int }
+type seat struct{ users, primary, higher []int }
+
+func newSeat(users, primary []int) seat {
+	l1 := map[int]bool{}
+	for _, u := range primary {
+		l1[u] = true
+	}
+	st := seat{users: users, primary: primary}
+	for _, u := range users {
+		if !l1[u] {
+			st.higher = append(st.higher, u)
+		}
+	}
+	return st
+}
+
+// overlapCost counts extra pages within phases: someone reached by k policies of
+// one phase counts k-1, filed under the lowest level involved. Level 1 overlaps
+// are the worst, then level 1 with a higher level, then higher levels only.
+type overlapCost struct{ l1, mixed, higher int }
+
+func (a overlapCost) less(b overlapCost) bool {
+	switch {
+	case a.l1 != b.l1:
+		return a.l1 < b.l1
+	case a.mixed != b.mixed:
+		return a.mixed < b.mixed
+	}
+	return a.higher < b.higher
+}
+
+func (a overlapCost) plus(b overlapCost, sign int) overlapCost {
+	return overlapCost{a.l1 + sign*b.l1, a.mixed + sign*b.mixed, a.higher + sign*b.higher}
+}
+
+// userCost is the overlap of one person reached by p policies at level 1 and h
+// policies at higher levels only, within one phase.
+func userCost(p, h int) overlapCost {
+	switch {
+	case p+h <= 1:
+		return overlapCost{}
+	case p >= 1:
+		return overlapCost{l1: p - 1, mixed: h}
+	}
+	return overlapCost{higher: h - 1}
+}
 
 type schedProblem struct {
 	seats []map[int]seat // per EP: slot index -> seat; absent when nobody is on call
 	nUser int
 	size  int
+	// phases, when set, is exactly how many phases to use, spread evenly
+	phases int
 	// responders already paged by phases that have run
 	donePrimary, doneAll []int
 }
 
 type schedState struct {
 	p       *schedProblem
-	where   []int         // per EP, -1 when not placed
-	bins    map[int][]int // slot -> EPs
-	busy    map[int]map[int]bool
-	primary []int // per user, how many EPs reach them
+	where   []int               // per EP, -1 when not placed
+	bins    map[int][]int       // slot -> EPs
+	pc, hc  map[int]map[int]int // slot -> user -> policies reaching them at level 1 / higher only
+	primary []int               // per user, how many EPs reach them at level 1
 	all     []int
 	nPri    int // distinct primary responders
 	nAll    int
 	placed  int
+	cost    overlapCost
 }
 
 func newSchedState(p *schedProblem) *schedState {
-	s := &schedState{p: p, where: make([]int, len(p.seats)), bins: map[int][]int{}, busy: map[int]map[int]bool{},
+	s := &schedState{p: p, where: make([]int, len(p.seats)), bins: map[int][]int{}, pc: map[int]map[int]int{}, hc: map[int]map[int]int{},
 		primary: make([]int, p.nUser), all: make([]int, p.nUser)}
 	for i := range s.where {
 		s.where[i] = -1
@@ -244,27 +294,38 @@ func newSchedState(p *schedProblem) *schedState {
 	return s
 }
 
-func (s *schedState) fits(x, t int) bool {
-	if len(s.bins[t]) >= s.p.size {
-		return false
+// fits only checks the phase size: overlaps are allowed but costed.
+func (s *schedState) fits(x, t int) bool { return len(s.bins[t]) < s.p.size }
+
+// delta is the change in overlap from putting x in slot t.
+func (s *schedState) delta(x, t int) overlapCost {
+	var d overlapCost
+	st := s.p.seats[x][t]
+	pc, hc := s.pc[t], s.hc[t]
+	for _, u := range st.primary {
+		d = d.plus(userCost(pc[u]+1, hc[u]), 1).plus(userCost(pc[u], hc[u]), -1)
 	}
-	for _, u := range s.p.seats[x][t].users {
-		if s.busy[t][u] {
-			return false
-		}
+	for _, u := range st.higher {
+		d = d.plus(userCost(pc[u], hc[u]+1), 1).plus(userCost(pc[u], hc[u]), -1)
 	}
-	return true
+	return d
 }
 
 func (s *schedState) put(x, t int) {
 	st := s.p.seats[x][t]
+	s.cost = s.cost.plus(s.delta(x, t), 1)
 	s.where[x] = t
 	s.bins[t] = append(s.bins[t], x)
-	if s.busy[t] == nil {
-		s.busy[t] = map[int]bool{}
+	if s.pc[t] == nil {
+		s.pc[t], s.hc[t] = map[int]int{}, map[int]int{}
+	}
+	for _, u := range st.primary {
+		s.pc[t][u]++
+	}
+	for _, u := range st.higher {
+		s.hc[t][u]++
 	}
 	for _, u := range st.users {
-		s.busy[t][u] = true
 		if s.all[u]++; s.all[u] == 1 {
 			s.nAll++
 		}
@@ -290,8 +351,15 @@ func (s *schedState) take(x int) {
 	if len(s.bins[t]) == 0 {
 		delete(s.bins, t)
 	}
+	for _, u := range st.primary {
+		s.pc[t][u]--
+	}
+	for _, u := range st.higher {
+		s.hc[t][u]--
+	}
+	s.where[x] = -1
+	s.cost = s.cost.plus(s.delta(x, t), -1) // delta of adding it back
 	for _, u := range st.users {
-		delete(s.busy[t], u)
 		if s.all[u]--; s.all[u] == 0 {
 			s.nAll--
 		}
@@ -301,16 +369,24 @@ func (s *schedState) take(x int) {
 			s.nPri--
 		}
 	}
-	s.where[x] = -1
 	s.placed--
 }
 
-// choice ranks a slot for one EP: new primary responders, then new responders at
-// any level, then an already used (and fuller) phase, then the earlier slot.
-type choice struct{ pri, all, size, slot int }
+// choice ranks a slot for one EP: least added overlap, then new primary
+// responders, then new responders at any level, then an already used (and
+// fuller) phase, then the earlier slot.
+type choice struct {
+	cost                 overlapCost
+	bal                  int // spreading evenly: minus the phase's size, so emptier is better
+	pri, all, size, slot int
+}
 
 func (a choice) better(b choice) bool {
 	switch {
+	case a.cost != b.cost:
+		return a.cost.less(b.cost)
+	case a.bal != b.bal:
+		return a.bal > b.bal
 	case a.pri != b.pri:
 		return a.pri > b.pri
 	case a.all != b.all:
@@ -328,8 +404,14 @@ func (s *schedState) best(x int, slots []int, onlyOpen bool) (choice, bool) {
 		if (onlyOpen && len(s.bins[t]) == 0) || !s.fits(x, t) {
 			continue
 		}
+		if s.p.phases > 0 && len(s.bins[t]) == 0 && len(s.bins) >= s.p.phases {
+			continue // no more phases may be opened
+		}
 		st := s.p.seats[x][t]
-		c := choice{size: len(s.bins[t]), slot: t}
+		c := choice{cost: s.delta(x, t), size: len(s.bins[t]), slot: t}
+		if s.p.phases > 0 {
+			c.bal, c.size = -len(s.bins[t]), 0
+		}
 		for _, u := range st.primary {
 			if s.primary[u] == 0 {
 				c.pri++
@@ -347,12 +429,18 @@ func (s *schedState) best(x int, slots []int, onlyOpen bool) (choice, bool) {
 	return top, found
 }
 
-type schedScore struct{ placed, pri, all, phases int }
+type schedScore struct {
+	placed           int
+	cost             overlapCost
+	pri, all, phases int
+}
 
 func (a schedScore) better(b schedScore) bool {
 	switch {
 	case a.placed != b.placed:
 		return a.placed > b.placed
+	case a.cost != b.cost:
+		return a.cost.less(b.cost)
 	case a.pri != b.pri:
 		return a.pri > b.pri
 	case a.all != b.all:
@@ -361,7 +449,13 @@ func (a schedScore) better(b schedScore) bool {
 	return a.phases < b.phases
 }
 
-func (s *schedState) score() schedScore { return schedScore{s.placed, s.nPri, s.nAll, len(s.bins)} }
+func (s *schedState) score() schedScore {
+	n := len(s.bins)
+	if s.p.phases > 0 {
+		n = s.p.phases - n // as close to the requested count as possible
+	}
+	return schedScore{s.placed, s.cost, s.nPri, s.nAll, n}
+}
 
 func (s *schedState) openSlots() []int {
 	var out []int
@@ -465,7 +559,7 @@ func solveSchedule(p *schedProblem, seed uint64) []int {
 				if old >= 0 && s.fits(x, old) {
 					// stay unless the move is a real gain
 					was, _ := s.best(x, []int{old}, false)
-					if c.pri == was.pri && c.all == was.all && c.size <= was.size {
+					if c.cost == was.cost && c.pri == was.pri && c.all == was.all && c.size <= was.size {
 						c = was
 					}
 				}
@@ -476,7 +570,9 @@ func solveSchedule(p *schedProblem, seed uint64) []int {
 				break
 			}
 		}
-		s.shrink(slots)
+		if p.phases == 0 {
+			s.shrink(slots)
+		}
 		if sc := s.score(); best == nil || sc.better(bestScore) {
 			best, bestScore, stale = append([]int(nil), s.where...), sc, 0
 		} else {
@@ -525,8 +621,9 @@ func sortUsers(m map[string]UserRef) []UserRef {
 
 // schedulePhases places eps into slots, filling in each EP's phase and on-calls.
 // done lists the EPs of phases that already ran, whose responders count as
-// reached. Every EP with somebody on call is placed, or an error is returned.
-func schedulePhases(plan *Plan, eps, done []*PlanEP, slots []slot, spans map[string][]onCallSpan, first, size int) ([]*Phase, error) {
+// reached. Every EP with somebody on call is placed, with overlaps if there is
+// no other way, or an error is returned when the slots cannot hold them all.
+func schedulePhases(plan *Plan, eps, done []*PlanEP, slots []slot, spans map[string][]onCallSpan, first, size, phases int) ([]*Phase, error) {
 	index := map[string]int{}
 	var names []UserRef
 	num := func(u UserRef) int {
@@ -569,7 +666,7 @@ func schedulePhases(plan *Plan, eps, done []*PlanEP, slots []slot, spans map[str
 			if len(all) == 0 {
 				continue
 			}
-			st := seat{nums(all), nums(primary)}
+			st := newSeat(nums(all), nums(primary))
 			seats[t] = st
 			for _, u := range st.users {
 				possibleAll[u] = true
@@ -586,31 +683,55 @@ func schedulePhases(plan *Plan, eps, done []*PlanEP, slots []slot, spans map[str
 		prob.seats = append(prob.seats, seats)
 	}
 	prob.nUser = len(names)
+	if phases > 0 {
+		if err := checkPhaseCount(len(ok), phases, size); err != nil {
+			return nil, err
+		}
+		if phases > len(slots) {
+			return nil, fmt.Errorf("%d phases were requested but the schedule only has %d time slots: extend the end date or add time windows", phases, len(slots))
+		}
+		prob.phases, prob.size = phases, (len(ok)+phases-1)/phases
+	}
 	where := solveSchedule(prob, plan.Seed)
-	var missing []string
+	var missing []*PlanEP
 	bins := map[int][]int{}
 	for x, t := range where {
 		if t < 0 {
-			missing = append(missing, ok[x].Name)
+			missing = append(missing, ok[x])
 		} else {
 			bins[t] = append(bins[t], x)
 		}
 	}
 	if len(missing) > 0 {
-		sort.Strings(missing)
-		shown := missing
-		if len(shown) > 5 {
-			shown = shown[:5]
+		// overlaps are allowed, so only the per-phase limit can leave policies out
+		sort.Slice(missing, func(i, j int) bool {
+			return missing[i].TeamName+missing[i].Name < missing[j].TeamName+missing[j].Name
+		})
+		var list []string
+		for i, e := range missing {
+			if i == 20 {
+				list = append(list, fmt.Sprintf("and %d more", len(missing)-20))
+				break
+			}
+			list = append(list, fmt.Sprintf("%s (%s)", e.Name, e.TeamName))
 		}
-		return nil, fmt.Errorf("%d of %d escalation policies do not fit in the %d available time slots (for example: %s). Extend the end date or add time windows",
-			len(missing), len(ok), len(slots), strings.Join(shown, ", "))
+		need := (len(ok) + size - 1) / size
+		hint := fmt.Sprintf("%d policies need at least %d slots of %d, and the schedule has %d", len(ok), need, size, len(slots))
+		if need <= len(slots) {
+			hint = fmt.Sprintf("the slots in which these policies have anyone on call are already full (%d slots of %d for %d policies)", len(slots), size, len(ok))
+		}
+		return nil, fmt.Errorf("%d of %d escalation policies do not fit: %s. Each slot is 2 hours; extend the end date or add time windows. Not placed: %s",
+			len(missing), len(ok), hint, strings.Join(list, "; "))
 	}
 	var used []int
 	for t := range bins {
 		used = append(used, t)
 	}
+	if phases > 0 && len(used) != phases {
+		return nil, fmt.Errorf("the %d policies could only be spread over %d of the %d requested phases: they have nobody on call in enough of the time slots", len(ok), len(used), phases)
+	}
 	sort.Ints(used)
-	var phases []*Phase
+	var out []*Phase
 	reachedPri, reachedAll := map[int]bool{}, map[int]bool{}
 	for _, u := range prob.donePrimary {
 		reachedPri[u] = true
@@ -639,10 +760,24 @@ func schedulePhases(plan *Plan, eps, done []*PlanEP, slots []slot, spans map[str
 		for _, e := range in {
 			ph.EPIDs = append(ph.EPIDs, e.EPID)
 		}
-		phases = append(phases, ph)
+		out = append(out, ph)
 	}
 	plan.Notes = nil
 	plan.Coverage = fmt.Sprintf("Unique level 1 responders: %d of %d on call at level 1 in the allowed time. All levels: %d of %d.",
 		len(reachedPri), len(possiblePri), len(reachedAll), len(possibleAll))
-	return phases, nil
+	return out, nil
+}
+
+// checkPhaseCount refuses a phase count and size that cannot hold n policies.
+func checkPhaseCount(n, phases, size int) error {
+	switch {
+	case n == 0:
+		return errors.New("no escalation policy has anyone on call to page")
+	case phases > n:
+		return fmt.Errorf("%d phases were requested but only %d escalation policies have anyone on call: use at most %d phases", phases, n, n)
+	case n > phases*size:
+		return fmt.Errorf("%d escalation policies do not fit in %d phases of %d (room for %d): use at least %d phases, or at least %d policies per phase",
+			n, phases, size, phases*size, (n+size-1)/size, (n+phases-1)/phases)
+	}
+	return nil
 }

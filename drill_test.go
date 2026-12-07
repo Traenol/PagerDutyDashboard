@@ -169,9 +169,8 @@ func approved(t *testing.T, e *Engine) *Drill {
 
 func start(t *testing.T, e *Engine) {
 	t.Helper()
-	problems, err := e.StartPhase(context.Background(), nil)
-	if err != nil || len(problems) > 0 {
-		t.Fatal(err, problems)
+	if err := e.StartPhase(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -208,7 +207,7 @@ func TestApprovalGatingAndLocking(t *testing.T) {
 	if d.Status != StatusAwaiting {
 		t.Fatal(d.Status)
 	}
-	if _, err := e.StartPhase(ctx, nil); err == nil {
+	if err := e.StartPhase(ctx); err == nil {
 		t.Fatal("started before approval")
 	}
 	if e.Approve(d.Plan.Seed, false) == nil {
@@ -299,7 +298,7 @@ func TestPhaseSavesReportBeforeResolveAndCleanup(t *testing.T) {
 	if _, err := e.export(d.ID, false, ReportWorkbook); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.StartPhase(context.Background(), nil); err == nil {
+	if err := e.StartPhase(context.Background()); err == nil {
 		t.Fatal("started with no unused EPs")
 	}
 }
@@ -400,45 +399,34 @@ func TestRestartKeepsTheReviewClock(t *testing.T) {
 	until(t, e3, "immediate review", func() bool { return d3.Phases[0].Status == PhaseDone })
 }
 
-func TestRevalidationAndReplan(t *testing.T) {
+// After approval on-calls are not checked again: a phase runs as planned even if
+// people now share policies or a policy has nobody on call.
+func TestNoRecheckAfterApprovalAndReplan(t *testing.T) {
 	m := newMock(t, map[string][]string{"E1": {"U1"}, "E2": {"U2"}, "E3": {"U3"}}, "E1", "E2", "E3")
 	e := testEngine(t, m, t.TempDir())
 	d := approved(t, e)
 	ctx := context.Background()
-	m.mu.Lock()
-	m.oncall["E2"] = []string{"U1"}
-	m.mu.Unlock()
-	problems, err := e.StartPhase(ctx, nil)
-	if err != nil || len(problems) != 2 || m.writes() != 0 {
-		t.Fatal(err, problems, m.writes())
-	}
 	if err := e.Replan(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if d.Status != StatusAwaiting || len(d.Phases) != 2 {
+	if d.Status != StatusAwaiting || len(d.Phases) != 1 {
 		t.Fatal(d.Status, len(d.Phases))
 	}
-	if _, err := e.StartPhase(ctx, nil); err == nil {
+	if err := e.StartPhase(ctx); err == nil {
 		t.Fatal("re-planned phases ran without approval")
 	}
 	if err := e.Approve(d.Plan.Seed, true); err != nil {
 		t.Fatal(err)
 	}
-	// now drop an EP that has lost its on-calls and run the rest
-	first := d.Phases[0].EPIDs
 	m.mu.Lock()
-	m.oncall[first[0]] = nil
+	m.oncall["E2"] = []string{"U1"}
+	m.oncall["E3"] = nil
 	m.mu.Unlock()
-	problems, err = e.StartPhase(ctx, nil)
-	if err != nil || len(problems) != 1 || m.writes() != 0 {
-		t.Fatal(err, problems)
-	}
-	if problems, err = e.StartPhase(ctx, []string{first[0]}); err != nil || problems != nil {
-		t.Fatal(err, problems)
-	}
+	before := m.count("GET /oncalls")
+	start(t, e)
 	until(t, e, "phase done", func() bool { return d.Phases[0].Status == PhaseDone })
-	if d.planEP(first[0]).FailReason != reasonNoOncalls || d.Report.Overall.FailedEPs != 1 {
-		t.Fatalf("%+v", d.planEP(first[0]))
+	if m.count("GET /oncalls") != before || m.count("POST /incidents") != 3 || d.Report.Overall.FailedEPs != 0 {
+		t.Fatal(m.count("GET /oncalls")-before, m.count("POST /incidents"), d.Report.Overall.FailedEPs)
 	}
 }
 

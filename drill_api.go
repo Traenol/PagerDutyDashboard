@@ -141,12 +141,14 @@ func (e *Engine) register(mux *http.ServeMux) {
 	post("replan", func(w http.ResponseWriter, r *http.Request, b drillBody) {
 		reply(w, ok, e.Replan(r.Context(), b.Schedule))
 	})
+	post("overlap", func(w http.ResponseWriter, r *http.Request, b drillBody) {
+		reply(w, ok, e.SetOverlap(b.Action, b.EPIDs))
+	})
 	post("discard", func(w http.ResponseWriter, r *http.Request, _ drillBody) {
 		reply(w, ok, e.Discard())
 	})
 	post("start", func(w http.ResponseWriter, r *http.Request, b drillBody) {
-		problems, err := e.StartPhase(r.Context(), b.Remove)
-		reply(w, map[string]any{"problems": problems}, err)
+		reply(w, ok, e.StartPhase(r.Context()))
 	})
 	post("end", func(w http.ResponseWriter, r *http.Request, b drillBody) {
 		reply(w, ok, e.End(b.Mode))
@@ -178,6 +180,7 @@ type drillBody struct {
 	PlanRequest
 	Seed    uint64   `json:"seed,string"`
 	Confirm bool     `json:"confirm"`
-	Remove  []string `json:"remove"`
 	Mode    string   `json:"mode"`
+	Action  string   `json:"action"` // overlap decision
+	EPIDs   []string `json:"ep_ids"`
 }

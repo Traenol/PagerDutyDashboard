@@ -128,6 +128,9 @@ func (a *app) routes() http.Handler {
 			}
 			in.ExcludedUsers, in.ExcludedTeams, in.ExcludedServices = cleanList(in.ExcludedUsers), cleanList(in.ExcludedTeams), cleanList(in.ExcludedServices)
 			in.IncludedTeams = cleanList(in.IncludedTeams)
+			if in.IncludedEPs == nil { // chosen on the review page, not the Settings form
+				in.IncludedEPs = a.store.Get().IncludedEPs
+			}
 			if _, err := time.LoadLocation(in.TimeZone); err != nil {
 				writeJSON(w, 400, map[string]string{"error": "invalid time zone"})
 				return
@@ -176,6 +179,27 @@ func (a *app) routes() http.Handler {
 			a.job.report = rep
 		}()
 		writeJSON(w, 202, map[string]string{"status": "started"})
+	})
+	mux.HandleFunc("/api/serviceless", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut {
+			http.Error(w, "PUT only", 405)
+			return
+		}
+		var in struct {
+			IDs []string `json:"ids"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		s := a.store.Get()
+		s.APIKey = "" // keep the saved key
+		s.IncludedEPs = cleanList(in.IDs)
+		if err := a.store.Set(s); err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"included": len(s.IncludedEPs)})
 	})
 	mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
 		a.job.mu.Lock()

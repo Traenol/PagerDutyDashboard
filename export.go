@@ -151,6 +151,33 @@ func BuildWorkbook(r *Report) ([]byte, error) {
 		_ = f.AutoFilter(sh, "A1:"+lastCell, nil)
 		_ = f.SetPanes(sh, &excelize.Panes{Freeze: true, YSplit: 1, TopLeftCell: "A2", ActivePane: "bottomLeft"})
 	}
+	if len(r.Serviceless) > 0 {
+		sh := "Policies without a service"
+		_, _ = f.NewSheet(sh)
+		cols := []string{"Escalation policy", "Team", "Reason", "Included in metrics", "Escalation Policy URL"}
+		for i, c := range cols {
+			set(sh, i+1, 1, c)
+			n, _ := excelize.ColumnNumberToName(i + 1)
+			_ = f.SetColWidth(sh, n, n, 40)
+		}
+		styleCells(sh, 1, 1, len(cols), 1, head)
+		for i, e := range r.Serviceless {
+			inc := "No"
+			if e.Included {
+				inc = "Yes"
+			}
+			for j, v := range []any{e.Name, e.TeamName, e.Reason, inc, e.URL} {
+				set(sh, j+1, i+2, v)
+			}
+			if strings.HasPrefix(e.URL, "https://") {
+				cell, _ := excelize.CoordinatesToCellName(5, i+2)
+				_ = f.SetCellHyperLink(sh, cell, e.URL, "External")
+			}
+		}
+		last, _ := excelize.CoordinatesToCellName(len(cols), len(r.Serviceless)+1)
+		_ = f.AutoFilter(sh, "A1:"+last, nil)
+		_ = f.SetPanes(sh, &excelize.Panes{Freeze: true, YSplit: 1, TopLeftCell: "A2", ActivePane: "bottomLeft"})
+	}
 	var buf bytes.Buffer
 	if err := f.Write(&buf); err != nil {
 		return nil, err

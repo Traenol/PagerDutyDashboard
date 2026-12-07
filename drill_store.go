@@ -48,6 +48,22 @@ type DrillConfig struct {
 	AmberBelow   float64  `json:"amber_below"`
 	// Schedule, when set, plans phases into time slots.
 	Schedule *Schedule `json:"schedule,omitempty"`
+	// PhaseCount, when set, is exactly how many phases to use, spread evenly;
+	// PhaseSize caps the policies per phase (0 means the default).
+	PhaseCount int `json:"phase_count,omitempty"`
+	PhaseSize  int `json:"phase_size,omitempty"`
+}
+
+const (
+	maxPhaseSize = 100
+	maxPhases    = 200
+)
+
+func (c *DrillConfig) size(def int) int {
+	if c.PhaseSize > 0 {
+		return c.PhaseSize
+	}
+	return def
 }
 
 type UserRef struct {
@@ -64,8 +80,11 @@ type PlanEP struct {
 	ServiceName string    `json:"service_name"`
 	Users       []UserRef `json:"users"`
 	Primary     []UserRef `json:"primary,omitempty"` // level 1 on-calls
-	Phase       int       `json:"phase"`             // 1-based; 0 when failed
-	FailReason  string    `json:"fail_reason,omitempty"`
+	// OverlapAccepted: the operator accepted this policy sharing people with
+	// another policy of its phase.
+	OverlapAccepted bool   `json:"overlap_accepted,omitempty"`
+	Phase           int    `json:"phase"` // 1-based; 0 when failed
+	FailReason      string `json:"fail_reason,omitempty"`
 }
 
 type Plan struct {
@@ -74,6 +93,7 @@ type Plan struct {
 	EPs        []*PlanEP  `json:"eps"`
 	Notes      []string   `json:"notes"`              // why phases are under the size limit
 	Coverage   string     `json:"coverage,omitempty"` // scheduled drills: responders reached
+	Overlaps   []Overlap  `json:"overlaps,omitempty"` // unrun phases only
 	ApprovedAt *time.Time `json:"approved_at,omitempty"`
 }
 
@@ -116,15 +136,17 @@ type Phase struct {
 	// scheduled drills: the phase may be started from PlannedStart until StartBy
 	PlannedStart *time.Time `json:"planned_start,omitempty"`
 	StartBy      *time.Time `json:"start_by,omitempty"`
-	Items        []*Item    `json:"items"`
-	StartedAt    *time.Time `json:"started_at,omitempty"`
-	ReviewDueAt  *time.Time `json:"review_due_at,omitempty"`
-	EndedAt      *time.Time `json:"ended_at,omitempty"`
-	ReviewNow    bool       `json:"review_now,omitempty"` // do not wait for the clock
-	Gathered     bool       `json:"gathered"`
-	Reported     bool       `json:"reported"`
-	Resolved     bool       `json:"resolved"`
-	Cleaned      bool       `json:"cleaned"`
+	// Overlaps accepted in the plan, kept for this phase once it starts
+	Overlaps    []Overlap  `json:"overlaps,omitempty"`
+	Items       []*Item    `json:"items"`
+	StartedAt   *time.Time `json:"started_at,omitempty"`
+	ReviewDueAt *time.Time `json:"review_due_at,omitempty"`
+	EndedAt     *time.Time `json:"ended_at,omitempty"`
+	ReviewNow   bool       `json:"review_now,omitempty"` // do not wait for the clock
+	Gathered    bool       `json:"gathered"`
+	Reported    bool       `json:"reported"`
+	Resolved    bool       `json:"resolved"`
+	Cleaned     bool       `json:"cleaned"`
 }
 
 func (p *Phase) running() bool {

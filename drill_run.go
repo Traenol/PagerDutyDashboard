@@ -225,43 +225,8 @@ func (e *Engine) createIncident(ctx context.Context, c *Client, d *Drill, p *Pha
 	return nil
 }
 
-// recheck drops not-yet-paged EPs of an interrupted phase that are no longer
-// safe to page.
-func (e *Engine) recheck(ctx context.Context, c *Client, d *Drill, p *Phase) error {
-	users, exists, err := e.currentState(ctx, c, d, p.EPIDs)
-	if err != nil {
-		return err
-	}
-	var eps []*PlanEP
-	for _, id := range p.EPIDs {
-		eps = append(eps, d.planEP(id))
-	}
-	for _, pr := range revalidate(eps, users, exists) {
-		for _, it := range p.Items {
-			if it.EPID == pr.EPID && !it.IncidentIntent && it.CreateError == "" {
-				e.audit(d, p.Number, actorApp, "EP skipped after restart", it.EPName, errors.New(pr.Reason), pr.Detail)
-				if err := e.update(d, func() { it.CreateError = pr.Reason }); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	return nil
-}
-
 func (e *Engine) create(c *Client, d *Drill, p *Phase) error {
 	ctx := context.Background()
-	e.mu.Lock()
-	resumed := e.resumed
-	e.mu.Unlock()
-	if resumed {
-		if err := e.recheck(ctx, c, d, p); err != nil {
-			return err
-		}
-		e.mu.Lock()
-		e.resumed = false
-		e.mu.Unlock()
-	}
 	interrupted := func() bool { return e.stopping() || e.ending(d) != "" }
 
 	for _, it := range p.Items {
@@ -325,7 +290,6 @@ func serviceIDs(p *Phase) []string {
 
 func (e *Engine) waitPhase(c *Client, d *Drill, p *Phase) error {
 	e.mu.Lock()
-	e.resumed = false
 	now := e.now()
 	due := d.Ending == EndReview || p.ReviewNow || p.ReviewDueAt == nil || !now.Before(*p.ReviewDueAt)
 	var left time.Duration

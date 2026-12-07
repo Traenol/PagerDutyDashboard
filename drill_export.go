@@ -214,6 +214,8 @@ func PlanWorkbook(d *Drill) ([]byte, error) {
 		{"Drill", d.ID}, {"Status", status}, {"Teams", strings.Join(d.Config.TeamNames, "; ")},
 		{"Service name convention", d.Config.NameTemplate}, {"Run label", d.Config.RunLabel},
 		{"Schedule", d.Config.Schedule.String()}, {"Responders reached", d.Plan.Coverage},
+		{"Overlaps", overlapSummary(d.Plan.Overlaps)},
+		{"Phase count requested", phaseCountText(d.Config.PhaseCount)}, {"Policies per phase (most)", d.Config.size(phaseSize)},
 		{"Phases", len(d.Phases)}, {"Escalation policies in phases", phased}, {"Failed escalation policies", failed},
 		{"Seed", strconv.FormatUint(d.Plan.Seed, 10)}, {"Generated", stamp(&d.Plan.CreatedAt)}, {"Approved", stamp(d.Plan.ApprovedAt)},
 	}
@@ -227,8 +229,33 @@ func PlanWorkbook(d *Drill) ([]byte, error) {
 	for _, n := range d.Plan.Notes {
 		notes = append(notes, []any{n})
 	}
+	var overlaps [][]any
+	ov := sheet{name: "Overlaps", cols: []string{"Phase", "Planned start", "Person", "Kind", "Policies (level)", "Teams", "Decision"}}
+	for i, o := range d.Plan.Overlaps {
+		var pols, teams []string
+		for _, oe := range o.EPs {
+			lvl := "higher level"
+			if oe.Level1 {
+				lvl = "level 1"
+			}
+			state := "needs a decision"
+			if oe.Accepted {
+				state = "accepted"
+			}
+			pols = append(pols, fmt.Sprintf("%s (%s, %s)", oe.Name, lvl, state))
+			teams = append(teams, oe.TeamName)
+		}
+		decision, fill := "Needs a decision", "red"
+		if o.Accepted {
+			decision, fill = "Accepted", "amber"
+		}
+		overlaps = append(overlaps, []any{o.Phase, stamp(o.PlannedStart), o.User.Name, o.Kind, strings.Join(pols, "\n"), strings.Join(cleanList(teams), "; "), decision})
+		ov.fill(i, 6, fill)
+	}
+	ov.rows = overlaps
 	return workbook(
 		sheet{name: "Plan summary", cols: []string{"Item", "Value"}, rows: summary},
+		ov,
 		sheet{name: "Escalation policies", cols: []string{"Phase", "Planned start", "Escalation policy", "Team", "Service to be created", "Users who are level 1", "Users who could be paged", "Failure reason", "URL"}, rows: rows},
 		sheet{name: "Short phases", cols: []string{"Explanation"}, rows: notes},
 	)
@@ -328,4 +355,11 @@ func AuditWorkbook(entries []AuditEntry) ([]byte, error) {
 		rows = append(rows, []any{stamp(&a.Time), a.Actor, a.Action, a.Drill, phase, a.Target, a.Result, a.Detail})
 	}
 	return workbook(sheet{name: "Audit log", cols: []string{"Time", "Actor", "Action", "Drill", "Phase", "Target", "Result", "Detail"}, rows: rows})
+}
+
+func phaseCountText(n int) string {
+	if n == 0 {
+		return "as few as possible"
+	}
+	return fmt.Sprintf("exactly %d, spread evenly", n)
 }

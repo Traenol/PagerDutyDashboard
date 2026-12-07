@@ -37,7 +37,6 @@ type Engine struct {
 	drills  []*Drill
 	dryRun  *Drill
 	running chan struct{} // closed when the runner exits; nil when idle
-	resumed bool          // the runner continues work from before a restart
 	wake    chan struct{}
 	stop    chan struct{}
 	stopped bool
@@ -72,7 +71,6 @@ func (e *Engine) Resume() {
 	if d != nil {
 		interrupted = d.Status == StatusPlanning
 		run = d.runningPhase() != nil || d.Ending != ""
-		e.resumed = run
 	}
 	e.mu.Unlock()
 	if interrupted {
@@ -246,26 +244,20 @@ func (e *Engine) onCallSpans(ctx context.Context, c *Client, eps []EscalationPol
 }
 
 // onCalls returns, per escalation policy, everyone who could be paged between
-// now and the end of a phase.
-func (e *Engine) onCalls(ctx context.Context, c *Client, eps []EscalationPolicy) (map[string][]UserRef, error) {
+// now and the end of a phase, and who of them is at level 1.
+func (e *Engine) onCalls(ctx context.Context, c *Client, eps []EscalationPolicy) (all, primary map[string][]UserRef, err error) {
 	since := e.now().UTC()
 	until := since.Add(e.wait)
 	spans, err := e.onCallSpans(ctx, c, eps, since, until)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	out := map[string][]UserRef{}
+	all, primary = map[string][]UserRef{}, map[string][]UserRef{}
 	for ep, sp := range spans {
 		// PagerDuty already limited the entries to the requested period
-		all := map[string]UserRef{}
-		for _, o := range sp {
-			if all[o.user.ID].Name == "" {
-				all[o.user.ID] = o.user
-			}
-		}
-		out[ep] = sortUsers(all)
+		all[ep], primary[ep] = usersBetween(sp, since, until)
 	}
-	return out, nil
+	return all, primary, nil
 }
 
 // policies returns the escalation policies belonging to the given teams.
@@ -386,15 +378,39 @@ func (e *Engine) assign(ctx context.Context, c *Client, cfg *DrillConfig, plan *
 			eps = append(eps, ep)
 		}
 	}
+	size, count := cfg.size(e.size), cfg.PhaseCount
+	if count > 0 {
+		count -= len(ran) // a re-plan spreads what is left over the phases left
+		if count < 1 {
+			count = 1
+		}
+	}
 	if cfg.Schedule == nil {
-		users, err := e.onCalls(ctx, c, eps)
+		if count == 0 {
+			users, primary, err := e.onCalls(ctx, c, eps)
+			if err != nil {
+				return nil, err
+			}
+			for _, ep := range todo {
+				ep.Users, ep.Primary = users[ep.EPID], primary[ep.EPID]
+			}
+			return pendingPhases(assignPhases(plan, todo, first, size), first), nil
+		}
+		// a set number of phases, any time: every phase sees the same on-calls
+		now := e.now()
+		spans, err := e.onCallSpans(ctx, c, eps, now, now.Add(e.wait))
 		if err != nil {
 			return nil, err
 		}
-		for _, ep := range todo {
-			ep.Users, ep.Primary = users[ep.EPID], nil
+		slots := make([]slot, count)
+		for i := range slots {
+			slots[i] = slot{now, now}
 		}
-		return pendingPhases(assignPhases(plan, todo, first, e.size), first), nil
+		phases, err := schedulePhases(plan, todo, done, slots, spans, first, size, count)
+		for _, p := range phases {
+			p.PlannedStart, p.StartBy = nil, nil
+		}
+		return phases, err
 	}
 	slots, err := cfg.Schedule.slots(e.now())
 	if err != nil {
@@ -423,7 +439,7 @@ func (e *Engine) assign(ctx context.Context, c *Client, cfg *DrillConfig, plan *
 	if err != nil {
 		return nil, err
 	}
-	return schedulePhases(plan, todo, done, free, spans, first, e.size)
+	return schedulePhases(plan, todo, done, free, spans, first, size, count)
 }
 
 func pendingPhases(ids [][]string, first int) []*Phase {
@@ -495,6 +511,12 @@ func (e *Engine) CreatePlan(ctx context.Context, req PlanRequest) (err error) {
 	if cfg.Schedule, err = e.withSchedule(cfg.Schedule); err != nil {
 		return err
 	}
+	if cfg.PhaseSize < 0 || cfg.PhaseSize > maxPhaseSize {
+		return fmt.Errorf("policies per phase must be between 1 and %d (blank for %d)", maxPhaseSize, e.size)
+	}
+	if cfg.PhaseCount < 0 || cfg.PhaseCount > maxPhases {
+		return fmt.Errorf("the number of phases must be between 1 and %d (blank for as few as possible)", maxPhases)
+	}
 	c, err := e.client()
 	if err != nil {
 		return err
@@ -526,6 +548,7 @@ func (e *Engine) CreatePlan(ctx context.Context, req PlanRequest) (err error) {
 		}
 		apply := func() {
 			d.Plan, d.Phases, d.Status = plan, phases, StatusAwaiting
+			d.Plan.Overlaps = findOverlaps(d)
 			d.Report = buildReport(d, e.now())
 		}
 		if req.DryRun {
@@ -594,6 +617,8 @@ func (e *Engine) Approve(seed uint64, confirm bool) error {
 		return fmt.Errorf("the plan cannot be approved while the drill is %s", d.Status)
 	case d.Plan.Seed != seed:
 		return errors.New("the plan changed since you reviewed it: reload and review it again")
+	case unaccepted(d.Plan.Overlaps) > 0:
+		return fmt.Errorf("%d overlaps still need a decision: accept the policies involved, or remove them from the drill", unaccepted(d.Plan.Overlaps))
 	}
 	t := e.now()
 	err = e.update(d, func() { d.Status, d.Plan.ApprovedAt = StatusApproved, &t })
@@ -729,88 +754,28 @@ func (e *Engine) replan(ctx context.Context, d *Drill, action string, schedule *
 		d.Plan, d.Status, d.Error = plan, StatusAwaiting, ""
 		d.Config.Schedule = cfg.Schedule
 		d.Phases = append(ran, phases...)
+		d.Plan.Overlaps = findOverlaps(d)
 		d.Report = buildReport(d, e.now())
 	})
 }
 
-type Problem struct {
-	EPID   string `json:"ep_id"`
-	EPName string `json:"ep_name"`
-	Reason string `json:"reason"` // counted against the EP if it is removed
-	Detail string `json:"detail"`
-}
-
-// revalidate checks that each EP still has on-calls and that no user is shared.
-func revalidate(eps []*PlanEP, users map[string][]UserRef, exists map[string]bool) []Problem {
-	var out []Problem
-	owner := map[string][]*PlanEP{}
-	for _, ep := range eps {
-		switch {
-		case !exists[ep.EPID]:
-			out = append(out, Problem{ep.EPID, ep.Name, "escalation policy no longer exists", "not found among the selected teams' escalation policies"})
-		case len(users[ep.EPID]) == 0:
-			out = append(out, Problem{ep.EPID, ep.Name, reasonNoOncalls, "nobody is on call at any level"})
-		}
-		for _, u := range users[ep.EPID] {
-			owner[u.ID] = append(owner[u.ID], ep)
-		}
-	}
-	for _, ep := range eps {
-		var parts []string
-		for _, u := range users[ep.EPID] {
-			var others []string
-			for _, o := range owner[u.ID] {
-				if o != ep {
-					others = append(others, fmt.Sprintf("%q", o.Name))
-				}
-			}
-			if len(others) > 0 {
-				parts = append(parts, u.Name+" is also on "+strings.Join(others, ", "))
-			}
-		}
-		if len(parts) > 0 {
-			out = append(out, Problem{ep.EPID, ep.Name, reasonConflict, strings.Join(parts, "; ")})
-		}
-	}
-	return out
-}
-
-// currentState re-reads the on-calls of the drill's escalation policies.
-func (e *Engine) currentState(ctx context.Context, c *Client, d *Drill, epIDs []string) (map[string][]UserRef, map[string]bool, error) {
-	all, err := policies(ctx, c, d.Config.TeamIDs)
-	if err != nil {
-		return nil, nil, err
-	}
-	want := toSet(epIDs)
-	var eps []EscalationPolicy
-	exists := map[string]bool{}
-	for _, ep := range all {
-		if want[ep.ID] {
-			eps = append(eps, ep)
-			exists[ep.ID] = true
-		}
-	}
-	users, err := e.onCalls(ctx, c, eps)
-	return users, exists, err
-}
-
-// StartPhase runs the next planned phase. remove lists EPs, reported by an
-// earlier attempt, to drop as failed. Problems mean nothing was created.
-func (e *Engine) StartPhase(ctx context.Context, remove []string) (problems []Problem, err error) {
+// StartPhase runs the next planned phase. Once a plan is approved, on-calls are
+// not checked again: responders are told they may get several pages at once.
+func (e *Engine) StartPhase(ctx context.Context) (err error) {
 	d, done, err := e.begin()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer done()
 	if d.Status != StatusApproved {
-		return nil, fmt.Errorf("no phase can start until the plan is approved (the drill is %s)", d.Status)
+		return fmt.Errorf("no phase can start until the plan is approved (the drill is %s)", d.Status)
 	}
 	if e.phaseRunning(d) {
-		return nil, errors.New("a phase is already running")
+		return errors.New("a phase is already running")
 	}
 	p := d.nextPhase()
 	if p == nil {
-		return nil, errors.New("no unused escalation policies remain")
+		return errors.New("no unused escalation policies remain")
 	}
 	defer func() {
 		if err != nil {
@@ -818,71 +783,44 @@ func (e *Engine) StartPhase(ctx context.Context, remove []string) (problems []Pr
 		}
 	}()
 	if err := inSlot(p, e.now()); err != nil {
-		return nil, err
+		return err
 	}
 	c, err := e.client()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if err := checkUser(ctx, c, d.Config.FromEmail); err != nil {
-		return nil, err
-	}
-	users, exists, err := e.currentState(ctx, c, d, p.EPIDs)
-	if err != nil {
-		return nil, fmt.Errorf("re-validation failed, nothing was created: %w", err)
-	}
-	var eps []*PlanEP
-	for _, id := range p.EPIDs {
-		eps = append(eps, d.planEP(id))
-	}
-	found := revalidate(eps, users, exists)
-	drop := map[string]string{}
-	requested := toSet(remove)
-	for _, pr := range found {
-		if requested[pr.EPID] && drop[pr.EPID] == "" {
-			drop[pr.EPID] = pr.Reason
-		}
-	}
-	var rest []*PlanEP
-	for _, ep := range eps {
-		if drop[ep.EPID] == "" {
-			rest = append(rest, ep)
-		}
-	}
-	if left := revalidate(rest, users, exists); len(left) > 0 {
-		e.audit(d, p.Number, e.actor, "re-validation", "", errors.New("phase not started"), fmt.Sprintf("%d problems", len(left)))
-		return found, nil
+		return err
 	}
 	now := e.now()
 	err = e.update(d, func() {
-		for id, reason := range drop {
+		p.Items = []*Item{}
+		for _, id := range p.EPIDs {
 			ep := d.planEP(id)
-			ep.FailReason, ep.Phase = reason, 0
-		}
-		p.EPIDs, p.Items = []string{}, []*Item{}
-		for _, ep := range rest {
-			ep.Users = users[ep.EPID]
-			p.EPIDs = append(p.EPIDs, ep.EPID)
 			p.Items = append(p.Items, &Item{EPID: ep.EPID, EPName: ep.Name, TeamID: ep.TeamID, TeamName: ep.TeamName, ServiceName: ep.ServiceName})
+		}
+		p.Overlaps = nil
+		for _, o := range d.Plan.Overlaps {
+			if o.Phase == p.Number {
+				p.Overlaps = append(p.Overlaps, o)
+			}
 		}
 		p.StartedAt, d.Error = &now, ""
 		p.Status = PhaseCreating
-		if len(rest) == 0 {
+		if len(p.Items) == 0 {
 			p.Status, p.EndedAt = PhaseDone, &now
 		}
+		d.Plan.Overlaps = findOverlaps(d) // the started phase leaves the list
 		d.Report = buildReport(d, now)
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
-	for id, reason := range drop {
-		e.audit(d, p.Number, e.actor, "EP removed", d.planEP(id).Name, errors.New(reason), "")
-	}
-	e.audit(d, p.Number, e.actor, "phase start", "", nil, fmt.Sprintf("%d escalation policies", len(rest)))
-	if len(rest) > 0 {
+	e.audit(d, p.Number, e.actor, "phase start", "", nil, fmt.Sprintf("%d escalation policies", len(p.Items)))
+	if len(p.Items) > 0 {
 		e.startRunner(d)
 	}
-	return nil, nil
+	return nil
 }
 
 // inSlot refuses to start a scheduled phase outside its planned time.

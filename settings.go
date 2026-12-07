@@ -22,12 +22,15 @@ type Settings struct {
 	ExcludedTeams    []string `json:"excluded_teams"`
 	ExcludedServices []string `json:"excluded_services"`
 	ExcludedRoles    []string `json:"excluded_roles"`
-	TargetDate       string   `json:"target_date"`  // MM-DD-YYYY, through the end of this day
-	SeasonStart      string   `json:"season_start"` // MM-DD-YYYY
-	HolidayWindows   []Window `json:"holiday_windows"`
-	TimeZone         string   `json:"time_zone"`
-	RedBelow         float64  `json:"red_below"`
-	AmberBelow       float64  `json:"amber_below"`
+	// IncludedEPs: escalation policies without an in-scope service that are
+	// counted in the readiness metrics anyway (chosen on the review page)
+	IncludedEPs    []string `json:"included_eps"`
+	TargetDate     string   `json:"target_date"`  // MM-DD-YYYY, through the end of this day
+	SeasonStart    string   `json:"season_start"` // MM-DD-YYYY
+	HolidayWindows []Window `json:"holiday_windows"`
+	TimeZone       string   `json:"time_zone"`
+	RedBelow       float64  `json:"red_below"`
+	AmberBelow     float64  `json:"amber_below"`
 }
 
 func defaultSettings() Settings {
