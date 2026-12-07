@@ -131,3 +131,17 @@ func TestNoHundredPercentWhileHoursMissing(t *testing.T) {
 		t.Fatalf("all gaps exempt: %v", m.Pct)
 	}
 }
+
+func TestCapPct(t *testing.T) {
+	for _, c := range []struct{ in, want float64 }{{99.97, 99.9}, {99.95, 99.9}, {99.94, 99.9}, {100, 100}, {(100 + 100 + 99.9) / 3, 99.9}, {97.36, 97.4}, {0, 0}} {
+		if got := capPct(c.in); got != c.want {
+			t.Errorf("capPct(%v) = %v, want %v", c.in, got, c.want)
+		}
+	}
+	// drill: 1999 of 2000 acknowledged is not 100%
+	tl := newTally("T")
+	tl.Reviewed, tl.Acknowledged, tl.Resolved = 2000, 1999, 2000
+	if s := tl.finish(); *s.PctAcknowledged != 99.9 || *s.PctResolved != 100 {
+		t.Fatal(*s.PctAcknowledged, *s.PctResolved)
+	}
+}

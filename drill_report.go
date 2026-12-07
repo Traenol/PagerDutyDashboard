@@ -120,8 +120,8 @@ func (t *tally) finish() Stats {
 		s.MTTASeconds = &v
 	}
 	if s.Reviewed > 0 {
-		a := round1(100 * float64(s.Acknowledged) / float64(s.Reviewed))
-		r := round1(100 * float64(s.Resolved) / float64(s.Reviewed))
+		a := pct1(float64(s.Acknowledged), float64(s.Reviewed))
+		r := pct1(float64(s.Resolved), float64(s.Reviewed))
 		s.PctAcknowledged, s.PctResolved = &a, &r
 	}
 	sort.Strings(s.FailureReasons)

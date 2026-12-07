@@ -145,6 +145,16 @@ func pct1(num, den float64) float64 {
 	return p
 }
 
+// capPct rounds a percentage to one decimal without reaching 100 unless it is
+// 100: 99.97 shows as 99.9.
+func capPct(p float64) float64 {
+	r := round1(p)
+	if r >= 100 && p < 100-1e-9 {
+		return 99.9
+	}
+	return r
+}
+
 func statusOf(s Settings, pct, den float64) string {
 	switch {
 	case den == 0:
@@ -888,7 +898,7 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 		if staff >= 99.99 && esc >= 99.99 && notif >= 99.99 {
 			continue
 		}
-		trows = append(trows, teamRow{composite, t.Name, []any{t.Name, t.HTMLURL, round1(composite), round1(staff), strings.Join(sMiss, "; "), round1(esc), eText, round1(notif), nText, strings.Join(mgrEmails, "; ")}})
+		trows = append(trows, teamRow{composite, t.Name, []any{t.Name, t.HTMLURL, capPct(composite), capPct(staff), strings.Join(sMiss, "; "), capPct(esc), eText, capPct(notif), nText, strings.Join(mgrEmails, "; ")}})
 	}
 	sort.Slice(trows, func(i, j int) bool {
 		if trows[i].score != trows[j].score {
