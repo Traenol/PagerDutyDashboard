@@ -15,7 +15,7 @@ import (
 func histReport(day, start, target string, notReady float64) *Report {
 	return &Report{Day: day, SeasonStart: start, TargetDate: target, RedBelow: 60, AmberBelow: 95, Metrics: []Metric{
 		{Key: "notification", Name: "Notification Readiness", Unit: "responders", Num: 100 - notReady, Den: 100},
-		{Key: "services", Name: "Services", Unit: "services need attention", Info: true, Num: 3, Den: 40},
+		{Key: "team", Name: "Team Readiness", Unit: "teams fully ready", PassFail: true, Num: 37, Den: 40},
 	}}
 }
 
@@ -43,8 +43,8 @@ func TestHistorySameDayOverwritesAndSeasonsStaySeparate(t *testing.T) {
 	if len(s.Days) != 2 || s.Days[0].Date != "2026-11-01" || s.Days[1].Metrics[0].Remaining != 25 {
 		t.Fatalf("%+v", s.Days)
 	}
-	if m := s.Days[1].Metrics[1]; m.Remaining != 3 || m.Total != 40 {
-		t.Fatalf("services: %+v", m)
+	if m := s.Days[1].Metrics[1]; m.Remaining != 3 || m.Total != 40 || m.Unit != "teams" {
+		t.Fatalf("team: %+v", m)
 	}
 	if other := h.Season("11-23-2027", "01-15-2028"); len(other.Days) != 1 || other.Days[0].Metrics[0].Remaining != 99 {
 		t.Fatalf("other season: %+v", other.Days)
@@ -56,8 +56,8 @@ func TestHistorySameDayOverwritesAndSeasonsStaySeparate(t *testing.T) {
 
 func TestBurndownIdealLine(t *testing.T) {
 	s := SeasonHistory{SeasonStart: "11-23-2026", TargetDate: "01-15-2027", Days: []Snapshot{
-		{Date: "2026-11-13", Metrics: []HistoryMetric{{Key: "k", Name: "K", Remaining: 20, Total: 50}}},
-		{Date: "2026-11-18", Metrics: []HistoryMetric{{Key: "k", Name: "K", Remaining: 12, Total: 55}}},
+		{Date: "2026-11-13", Metrics: []HistoryMetric{{Key: "notification", Name: "Notification Readiness", Remaining: 20, Total: 50}}},
+		{Date: "2026-11-18", Metrics: []HistoryMetric{{Key: "notification", Name: "Notification Readiness", Remaining: 12, Total: 55}}},
 	}}
 	b := BuildBurndown(s)
 	if !b.HasIdeal || b.Deadline != "2026-11-23" || strings.Join(b.Dates, ",") != "2026-11-13,2026-11-18,2026-11-23" {
@@ -85,6 +85,7 @@ func TestReviewDecisionUpdatesTodaysSnapshot(t *testing.T) {
 	reviews, _ := NewReviewStore(filepath.Join(dir, "r.json"))
 	history, _ := NewHistoryStore(filepath.Join(dir, "h.json"))
 	a := &app{store: NewStore(filepath.Join(dir, "s.json")), reviews: reviews, history: history}
+	showBurndown(t, a, true)
 	rep := &Report{Day: "2026-12-07", SeasonStart: "11-23-2026", TargetDate: "01-15-2027", RedBelow: 60, AmberBelow: 95,
 		Metrics: []Metric{{Key: "completeness", Name: "Schedule Completeness", Unit: "hours", Num: 140, Den: 300,
 			Reviews: []ReviewRow{{ID: "P1", missing: 160}}, rawNum: 140, rawDen: 300,
@@ -119,9 +120,12 @@ func TestWorkbookHasBurndownCharts(t *testing.T) {
 		rep.Metrics[i].Tables = []Table{{Columns: []string{"A"}}}
 	}
 	b := BuildBurndown(SeasonHistory{SeasonStart: "11-23-2026", TargetDate: "01-15-2027", Days: []Snapshot{
-		{Date: "2026-11-13", Metrics: []HistoryMetric{{Key: "notification", Name: "Notification Readiness", Unit: "responders", Remaining: 20, Total: 100}, {Key: "services", Name: "Services", Remaining: 3, Total: 40}}},
-		{Date: "2026-11-18", Metrics: []HistoryMetric{{Key: "notification", Name: "Notification Readiness", Unit: "responders", Remaining: 10, Total: 100}, {Key: "services", Name: "Services", Remaining: 2, Total: 40}}},
+		{Date: "2026-11-13", Metrics: []HistoryMetric{{Key: "notification", Name: "Notification Readiness", Unit: "responders", Remaining: 20, Total: 100}, {Key: "team", Name: "Team Readiness", Remaining: 3, Total: 40}, {Key: "services", Name: "Services", Remaining: 9, Total: 40}}},
+		{Date: "2026-11-18", Metrics: []HistoryMetric{{Key: "notification", Name: "Notification Readiness", Unit: "responders", Remaining: 10, Total: 100}, {Key: "team", Name: "Team Readiness", Remaining: 2, Total: 40}}},
 	}})
+	if len(b.Metrics) != 2 {
+		t.Fatal("services saved before it was dropped is still charted")
+	}
 	data, err := BuildWorkbook(rep, b)
 	if err != nil {
 		t.Fatal(err)
@@ -156,5 +160,57 @@ func TestWorkbookHasBurndownCharts(t *testing.T) {
 	// no history: the sheet explains, no charts
 	if _, err := BuildWorkbook(rep, BuildBurndown(SeasonHistory{SeasonStart: "11-23-2026"})); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func showBurndown(t *testing.T, a *app, on bool) {
+	t.Helper()
+	s := a.store.Get()
+	s.ShowBurndown = on
+	if err := a.store.Set(s); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Off by default: no charts on the page or in the export, but runs still save
+// history, so turning it on shows the earlier days.
+func TestBurndownToggle(t *testing.T) {
+	dir := t.TempDir()
+	reviews, _ := NewReviewStore(filepath.Join(dir, "r.json"))
+	history, _ := NewHistoryStore(filepath.Join(dir, "h.json"))
+	a := &app{store: NewStore(filepath.Join(dir, "s.json")), reviews: reviews, history: history}
+	if a.store.Get().ShowBurndown {
+		t.Fatal("on by default")
+	}
+	rep := histReport("2026-11-10", "11-23-2026", "01-15-2027", 5)
+	for i := range rep.Metrics {
+		rep.Metrics[i].Tables = []Table{{Columns: []string{"A"}}}
+	}
+	a.job.report = rep
+	a.saveHistory(rep)
+	get := func(path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		a.routes().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://127.0.0.1"+path, nil))
+		return w
+	}
+	sheets := func() string {
+		f, err := excelize.OpenReader(bytes.NewReader(get("/api/report.xlsx").Body.Bytes()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(f.GetSheetList(), "|")
+	}
+	if body := strings.TrimSpace(get("/api/history").Body.String()); body != "null" {
+		t.Fatal("history shown while off:", body)
+	}
+	if s := sheets(); strings.Contains(s, "Burndown") {
+		t.Fatal("export has burndown while off:", s)
+	}
+	showBurndown(t, a, true)
+	if !strings.Contains(get("/api/history").Body.String(), `"dates":["2026-11-10"`) {
+		t.Fatal("history saved while off is not shown")
+	}
+	if s := sheets(); !strings.Contains(s, "Burndown|Burndown data") {
+		t.Fatal("export without burndown while on:", s)
 	}
 }

@@ -894,69 +894,6 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 		Definition: "Pass only when every team is 100% ready. A team is ready when it has at least 2 responders (managers count) and at least 1 manager, every escalation policy assigned to the team passes the Escalation Redundancy check, and every team member on those policies has a high-urgency SMS/phone/push notification rule. Team score = average of the three parts.",
 		Num:        float64(len(teams) - len(trows)), Den: float64(len(teams)), Unit: "teams fully ready", Tables: []Table{tt}}
 
-	// --- Services needing attention (informational) ---
-	sv := Table{Name: "Services needing attention", Columns: []string{"Service", "URL", "Teams", "Escalation policy", "Issues", "Manager emails"}}
-	var inScope []Service
-	for _, s := range allSvcs {
-		if _, ok := svcTeams[s.ID]; ok {
-			inScope = append(inScope, s)
-		}
-	}
-	type svcRow struct {
-		team, name string
-		row        []any
-	}
-	var srows []svcRow
-	for _, s := range inScope {
-		var issues []string
-		tr := svcTeams[s.ID]
-		if len(tr) == 0 {
-			issues = append(issues, "No team assigned: add a team")
-		}
-		epName := s.EscalationPolicy.Summary
-		if s.EscalationPolicy.ID == "" {
-			issues = append(issues, "No escalation policy: assign one")
-			epName = ""
-		} else if ep, ok := epByID[s.EscalationPolicy.ID]; !ok {
-			issues = append(issues, "Escalation policy could not be found")
-		} else {
-			epName = ep.Name
-			if len(ep.Rules) == 0 {
-				issues = append(issues, "Escalation policy has no levels: add at least one")
-			}
-			for i, r := range ep.Rules {
-				if len(r.Targets) == 0 {
-					issues = append(issues, fmt.Sprintf("Escalation policy level %d has no targets", i+1))
-				}
-			}
-		}
-		if s.Status == "disabled" {
-			issues = append(issues, "Service is disabled")
-		}
-		if len(issues) == 0 {
-			continue
-		}
-		var tn []string
-		for _, r := range tr {
-			tn = append(tn, r.Summary)
-		}
-		sort.Strings(tn)
-		t := strings.Join(tn, "; ")
-		srows = append(srows, svcRow{t, s.Name, []any{s.Name, s.HTMLURL, t, epName, strings.Join(issues, "; "), mgrsOf(tr)}})
-	}
-	sort.Slice(srows, func(i, j int) bool {
-		if srows[i].team != srows[j].team {
-			return srows[i].team < srows[j].team
-		}
-		return srows[i].name < srows[j].name
-	})
-	for _, r := range srows {
-		sv.Rows = append(sv.Rows, r.row)
-	}
-	m5 := Metric{Key: "services", Name: "Services", Info: true,
-		Definition: "In-scope services needing attention: no team, no escalation policy (or one with empty levels), or disabled.",
-		Num:        float64(len(srows)), Den: float64(len(inScope)), Unit: "services need attention", Tables: []Table{sv}}
-
 	rep := &Report{
 		Serviceless: serviceless,
 		GeneratedAt: now.Format("01-02-2006 15:04 MST"), TimeZone: s.TimeZone,
@@ -970,7 +907,7 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 			fmt.Sprintf("Excluded: %d users, %d teams, %d services; team include list: %d", len(exUsers), len(s.ExcludedTeams), len(exSvcs), len(s.IncludedTeams)),
 		},
 	}
-	for _, m := range []Metric{m1, m2, m3, m4, m6, m5} {
+	for _, m := range []Metric{m1, m2, m3, m4, m6} {
 		m.Pct = round1(pctOf(m.Num, m.Den))
 		m.Status = statusOf(s, pctOf(m.Num, m.Den), m.Den)
 		if m.Info {

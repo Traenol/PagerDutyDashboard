@@ -82,6 +82,12 @@ func addBurndown(f *excelize.File, b *Burndown, head, title int) error {
 			col++
 		}
 	}
+	srcName := map[string]string{sourceRun: "Review run", sourceReport: "Imported report", sourceManual: "Entered by hand"}
+	set(burnData, col, 1, "Source")
+	for i, s := range b.Sources {
+		set(burnData, col, i+2, srcName[s])
+	}
+	col++
 	_ = f.SetCellStyle(burnData, "A1", cell(col-1, 1), head)
 	_ = f.SetColWidth(burnData, "A", "A", 12)
 	lastCol, _ := excelize.ColumnNumberToName(col - 1)
@@ -124,7 +130,7 @@ func addBurndown(f *excelize.File, b *Burndown, head, title int) error {
 			Dimension:    excelize.ChartDimension{Width: 620, Height: 340},
 			XAxis:        excelize.ChartAxis{NumFmt: excelize.ChartNumFmt{CustomNumFmt: "mm-dd"}},
 			YAxis:        excelize.ChartAxis{MajorGridLines: true, Minimum: &zero, Title: []excelize.RichTextRun{{Text: m.Unit + " remaining"}}},
-			ShowBlanksAs: "gap",
+			ShowBlanksAs: "span", // join over days a metric has no data
 		}, total)
 		if err != nil {
 			return fmt.Errorf("burndown chart %s: %w", m.Name, err)

@@ -57,7 +57,13 @@
   <div id="err" class="err"></div>
   <pre id="log" class="hide"></pre>
   <div class="cards" id="cards"></div>
-  <details class="box hide" id="burn" open><summary>Burndown</summary><div id="burn-body"></div></details>
+  <details class="box hide" id="burn" open><summary>Burndown</summary><div id="burn-body"></div>
+    <div id="burn-import">
+      <h4 style="margin-bottom:4px">Add earlier results</h4>
+      <p class="muted" style="margin-top:0">Import readiness reports downloaded from this app (.xlsx: only the Summary sheet is read), or a CSV of results from before the app, typed in by hand. A day saved by a review run here is never replaced; a day imported earlier is.</p>
+      <p class="btns"><input type="file" id="bi-files" multiple accept=".xlsx,.csv" class="hide"><button class="sec" id="bi-pick">Import reports or CSV…</button><button class="sec" id="bi-template">Download manual CSV template</button> <span id="bi-status" class="muted"></span></p>
+      <div id="bi-results"></div>
+    </div></details>
   <div class="box hide" id="detail"></div>
   <div class="box hide" id="svcless"></div>
 </section>
@@ -134,6 +140,7 @@
       <div><label for="rb">Red below %</label><input type="text" id="rb"></div>
       <div><label for="ab">Amber below %</label><input type="text" id="ab"></div>
     </div>
+    <label class="check"><input type="checkbox" id="sb"> Show burndown charts on the Readiness Review page and in the Excel report <small>(each run's results are saved either way, so turning this on later shows the earlier days too)</small></label>
     <label for="hw">Holiday windows <small>(Name, start MM-DD-YYYY, end MM-DD-YYYY inclusive; one per line, comma separated)</small></label>
     <textarea id="hw"></textarea>
     <label for="xr">Excluded base roles <small>(one per line)</small></label>
@@ -174,7 +181,7 @@ function render(){
     <div class="tw"><table><thead><tr>${rv?'<th>Review Status</th>':''}${t.columns.map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${
       rows.map((r,n)=>`<tr>${rv?pick(rv[n]):''}${r.map((v,i)=>t.columns[i].endsWith('URL')&&v?`<td>${String(v).split(';').map(u=>u.trim()).filter(u=>/^https:\/\//.test(u)).map((u,k,arr)=>`<a href="${esc(u)}" target="_blank" rel="noopener">Open${arr.length>1?' '+(k+1):''}</a>`).join(' ')}</td>`:`<td>${esc(v)}</td>`).join('')}</tr>`).join('')||`<tr><td colspan="${t.columns.length+(rv?1:0)}" class="muted">No rows</td></tr>`}</tbody></table></div>`}).join('');
   $('detail').classList.remove('hide');
-  $('detail').innerHTML=`<h3 style="margin-top:0">${esc(m.name)}</h3><p class="muted">${esc(m.definition)}</p>`+(m.reviews?'<p class="muted">Review Status: <b>Exempt</b> rows count as 100% complete. New rows, and exempt or non-exempt ones whose policy gains a new schedule, show as Pending.</p><div id="review-err" class="err"></div>':'')+tables+`<p class="muted">${report.counts.map(esc).join(' · ')}</p>`;
+  $('detail').innerHTML=`<h3 style="margin-top:0">${esc(m.name)}</h3><p class="muted">${esc(m.definition)}</p>`+(m.reviews?'<p class="muted">Review Status: <b>Exempt</b> rows count as 100% complete. New rows, and exempt or non-exempt ones whose policy gains a new schedule, show as Pending.</p><div id="review-err" class="err"></div>':'')+tables+`<p class="muted">${(report.counts||[]).map(esc).join(' · ')}</p>`;
   document.querySelectorAll('#detail select.review').forEach(s=>s.onchange=()=>saveReview(s));
   $('dl').disabled=false;
   renderServiceless();
@@ -226,7 +233,7 @@ function burnChart(b,m){
   const vals=[...m.remaining,...(m.ideal||[])].filter(v=>v!=null), ymax=niceMax(Math.max(0,...vals)*1.05);
   const tmax=niceMax(Math.max(0,...m.total.filter(v=>v!=null))*1.05);
   const X=d=>L+(x1>x0?(toDay(d)-x0)/(x1-x0):0.5)*(W-L-R), Y=v=>T+(1-v/ymax)*(Hh-T-B), YT=v=>T+(1-v/tmax)*(Hh-T-B);
-  const path=(arr,y=Y)=>{let d='',pen=false;arr.forEach((v,i)=>{if(v==null){pen=false;return;}d+=(pen?'L':'M')+X(b.dates[i]).toFixed(1)+' '+y(v).toFixed(1);pen=true;});return d;};
+  const path=(arr,y=Y)=>{let d='',pen=false;arr.forEach((v,i)=>{if(v==null) return; d+=(pen?'L':'M')+X(b.dates[i]).toFixed(1)+' '+y(v).toFixed(1);pen=true;});return d;};
   let g='';
   for(let i=0;i<=4;i++){const y=Y(ymax*i/4).toFixed(1);g+=`<line x1="${L}" x2="${W-R}" y1="${y}" y2="${y}" stroke="var(--line)"/><text x="${L-6}" y="${+y+4}" text-anchor="end">${fmtN(ymax*i/4)}</text><text x="${W-R+6}" y="${+y+4}" style="fill:var(--mute);opacity:.75">${fmtN(tmax*i/4)}</text>`;}
   g+=`<text x="${L-6}" y="10" text-anchor="end" style="font-size:10px">remaining</text><text x="${W-R+6}" y="10" style="font-size:10px">total</text>`;
@@ -237,7 +244,8 @@ function burnChart(b,m){
   if(m.ideal) g+=`<path d="${path(m.ideal)}" fill="none" stroke="var(--ideal)" stroke-width="1.5" stroke-dasharray="6 4"/>`;
   g+=`<path d="${path(m.total,YT)}" fill="none" stroke="var(--mute)" stroke-width="1.5" stroke-dasharray="4 3"/>`;
   g+=`<path d="${path(m.remaining)}" fill="none" stroke="var(--accent)" stroke-width="2.5"/>`;
-  m.remaining.forEach((v,i)=>{if(v!=null) g+=`<circle cx="${X(b.dates[i]).toFixed(1)}" cy="${Y(v).toFixed(1)}" r="3.5" fill="var(--accent)"><title>${usDay(b.dates[i])}: ${fmtN(v)} ${esc(m.unit)} left of ${fmtN(m.total[i])}${m.ideal?` (ideal ${fmtN(m.ideal[i])})`:''}</title></circle>`;});
+  const SRC={report:' (imported report)',manual:' (entered by hand)'};
+  m.remaining.forEach((v,i)=>{if(v!=null){const imp=SRC[(b.sources||[])[i]]; g+=`<circle cx="${X(b.dates[i]).toFixed(1)}" cy="${Y(v).toFixed(1)}" r="3.5" fill="${imp?'var(--card)':'var(--accent)'}" stroke="var(--accent)" stroke-width="1.5"><title>${usDay(b.dates[i])}${imp||''}: ${fmtN(v)} ${esc(m.unit)} left of ${fmtN(m.total[i])}${m.ideal?` (ideal ${fmtN(m.ideal[i])})`:''}</title></circle>`;}});
   const idx=m.remaining.map((v,i)=>v==null?-1:i).filter(i=>i>=0), last=idx[idx.length-1], first=idx[0];
   const sub=last==null?'':`${fmtN(m.remaining[last])} ${esc(m.unit)} left of ${fmtN(m.total[last])} on ${usDay(b.dates[last])}`+(first!==last?` · ${fmtN(m.remaining[first])} on ${usDay(b.dates[first])}`:'');
   return `<figure><figcaption>${esc(m.name)}</figcaption><div class="muted"><small>${sub}</small></div>
@@ -251,11 +259,35 @@ function renderBurndown(b){
   let h=`<p class="muted">Season ${esc(b.season_start)} to ${esc(b.target_date)} · ${saved} saved day${saved===1?'':'s'}. Each run saves that day's results; a later run on the same day, or a review decision, replaces them.</p>`;
   if(b.note) h+=`<p class="muted">${esc(b.note)}</p>`;
   if(b.metrics.length&&b.dates.length){
-    h+=`<p class="muted"><span class="key"></span>Remaining<span class="key total"></span>Total (scope, right axis)${b.has_ideal?`<span class="key ideal"></span>Ideal, zero on the season start ${esc(usDay(b.deadline))}`:''}</p>`;
+    h+=`<p class="muted"><span class="key"></span>Remaining<span class="key total"></span>Total (scope, right axis) · hollow points are imported${b.has_ideal?`<span class="key ideal"></span>Ideal, zero on the season start ${esc(usDay(b.deadline))}`:''}</p>`;
     h+=`<div class="burn">${b.metrics.map(m=>burnChart(b,m)).join('')}</div>`;
   }
   $('burn-body').innerHTML=h;
 }
+
+// importing earlier results into the burndown history
+$('bi-pick').onclick=()=>$('bi-files').click();
+$('bi-template').onclick=()=>{location.href='/api/history/template.csv'};
+$('bi-files').onchange=async()=>{
+  const files=[...$('bi-files').files]; $('bi-files').value='';
+  if(!files.length) return;
+  const fd=new FormData(); files.forEach(f=>fd.append('files',f,f.name));
+  $('bi-status').textContent=`Importing ${files.length} file${files.length===1?'':'s'}…`; $('bi-results').innerHTML='';
+  let d;
+  try{
+    const r=await fetch('/api/history/import',{method:'POST',headers:{'X-Requested-With':'pd-readiness'},body:fd});
+    d=await r.json();
+    if(!r.ok) $('bi-status').textContent='Error: '+(d.error||r.status); else $('bi-status').textContent='';
+  }catch(e){$('bi-status').textContent='Error: could not reach the program (is it still running?)';return;}
+  const res=d.results||[], n=k=>res.filter(x=>x.outcome===k).length;
+  if(res.length){
+    const shown=d.burndown?`${d.burndown.season_start} to ${d.burndown.target_date}`:'';
+    const other=res.filter(x=>x.season&&x.outcome!=='skipped'&&x.outcome!=='error'&&x.season!==shown).length;
+    $('bi-status').textContent=`${n('imported')} days imported, ${n('replaced')} replaced, ${n('skipped')} skipped, ${n('error')} problems.`+(other?` ${other} belong to another season: they are saved, and show when a report for that season is open.`:'');
+    $('bi-results').innerHTML=`<div class="tw"><table><thead><tr><th>File</th><th>Day</th><th>Season</th><th>Result</th><th>Detail</th></tr></thead><tbody>${res.map(x=>`<tr><td>${esc(x.file)}</td><td>${esc(x.date)}</td><td>${esc(x.season)}</td><td class="${x.outcome==='error'?'No':''}">${esc(x.outcome)}</td><td>${esc(x.detail)}</td></tr>`).join('')}</tbody></table></div>`;
+  }
+  if(d.burndown) renderBurndown(d.burndown);
+};
 
 const REVIEW={pending:'Pending',exempt:'Exempt',non_exempt:'Non-Exempt'};
 async function saveReview(sel){
@@ -295,19 +327,19 @@ async function loadSettings(){
   const d=await (await fetch('/api/settings')).json(), s=d.settings;
   $('keyinfo').textContent=d.key_source==='none'?'No API key configured.':`Using key ${d.key_hint} from ${d.key_source}.`;
   $('it').value=(s.included_teams||[]).join('\n'); $('xu').value=(s.excluded_users||[]).join('\n'); $('xt').value=(s.excluded_teams||[]).join('\n'); $('xs').value=(s.excluded_services||[]).join('\n');
-  $('td').value=s.target_date; $('ss').value=s.season_start; $('tz').value=s.time_zone; $('rb').value=s.red_below; $('ab').value=s.amber_below;
+  $('td').value=s.target_date; $('ss').value=s.season_start; $('tz').value=s.time_zone; $('rb').value=s.red_below; $('ab').value=s.amber_below; $('sb').checked=!!s.show_burndown;
   $('hw').value=(s.holiday_windows||[]).map(w=>[w.name,w.start,w.end].join(', ')).join('\n'); $('xr').value=(s.excluded_roles||[]).join('\n');
 }
 $('save').onclick=async()=>{
   const body={api_key:$('key').value.trim(),included_teams:lines($('it').value),excluded_users:lines($('xu').value),excluded_teams:lines($('xt').value),excluded_services:lines($('xs').value),
-    target_date:$('td').value.trim(),season_start:$('ss').value.trim(),time_zone:$('tz').value.trim(),red_below:+$('rb').value,amber_below:+$('ab').value,
+    target_date:$('td').value.trim(),season_start:$('ss').value.trim(),time_zone:$('tz').value.trim(),red_below:+$('rb').value,amber_below:+$('ab').value,show_burndown:$('sb').checked,
     excluded_roles:lines($('xr').value),
     holiday_windows:lines($('hw').value).map(l=>{const p=l.split(',').map(x=>x.trim());return{name:p[0],start:p[1],end:p[2]}})};
   $('saved').textContent='Saving…';
   try{
     const r=await fetch('/api/settings',{method:'PUT',headers:H,body:JSON.stringify(body)});
     if(!r.ok){$('saved').textContent='Error: '+((await r.json()).error||r.status);return;}
-    $('key').value=''; await loadSettings();
+    $('key').value=''; await loadSettings(); loadBurndown(); // the burndown may have been turned on or off
     $('saved').textContent='Saved at '+new Date().toLocaleTimeString()+'.';
   }catch(e){$('saved').textContent='Error: could not reach the program (is it still running?)';}
 };

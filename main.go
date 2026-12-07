@@ -126,7 +126,7 @@ func (a *app) saveHistory(rep *Report) {
 // burndown is the history of the season of the current report, or of the
 // season in Settings before any run.
 func (a *app) burndown() *Burndown {
-	if a.history == nil {
+	if a.history == nil || !a.store.Get().ShowBurndown { // hidden in Settings
 		return nil
 	}
 	a.job.mu.Lock()
@@ -270,6 +270,55 @@ func (a *app) routes() http.Handler {
 	})
 	mux.HandleFunc("/api/history", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, a.burndown())
+	})
+	mux.HandleFunc("/api/history/template.csv", func(w http.ResponseWriter, r *http.Request) {
+		st := a.store.Get()
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="readiness-history-manual.csv"`)
+		_, _ = w.Write(ManualTemplate(st.SeasonStart, st.TargetDate))
+	})
+	mux.HandleFunc("/api/history/import", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", 405)
+			return
+		}
+		const maxUpload = 100 << 20
+		r.Body = http.MaxBytesReader(w, r.Body, maxUpload)
+		if err := r.ParseMultipartForm(8 << 20); err != nil {
+			writeJSON(w, 400, map[string]string{"error": "could not read the upload (100 MB at most): " + err.Error()})
+			return
+		}
+		files, names := map[string][]byte{}, []string{}
+		for _, fh := range r.MultipartForm.File["files"] {
+			f, err := fh.Open()
+			if err != nil {
+				writeJSON(w, 400, map[string]string{"error": fh.Filename + ": " + err.Error()})
+				return
+			}
+			b, err := readAllLimited(f, maxUpload)
+			f.Close()
+			if err != nil {
+				writeJSON(w, 400, map[string]string{"error": fh.Filename + ": " + err.Error()})
+				return
+			}
+			name := fh.Filename
+			for i := 2; files[name] != nil; i++ { // two files of the same name
+				name = fmt.Sprintf("%s (%d)", fh.Filename, i)
+			}
+			files[name], names = b, append(names, name)
+		}
+		if len(names) == 0 {
+			writeJSON(w, 400, map[string]string{"error": "no files chosen"})
+			return
+		}
+		st := a.store.Get()
+		res, err := a.history.importFiles(files, names, st.SeasonStart, st.TargetDate)
+		if err != nil {
+			log.Printf("history import: %v", err)
+			writeJSON(w, 500, map[string]any{"error": "could not save the history: " + err.Error(), "results": res})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"results": res, "burndown": a.burndown()})
 	})
 	mux.HandleFunc("/api/report.xlsx", func(w http.ResponseWriter, r *http.Request) {
 		a.job.mu.Lock()

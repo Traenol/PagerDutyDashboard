@@ -31,6 +31,9 @@ type Settings struct {
 	TimeZone       string   `json:"time_zone"`
 	RedBelow       float64  `json:"red_below"`
 	AmberBelow     float64  `json:"amber_below"`
+	// ShowBurndown shows the burndown charts on the page and in the Excel
+	// report. History is saved either way.
+	ShowBurndown bool `json:"show_burndown"`
 }
 
 func defaultSettings() Settings {

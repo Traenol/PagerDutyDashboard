@@ -28,8 +28,11 @@ type HistoryMetric struct {
 }
 
 type Snapshot struct {
-	Date    string          `json:"date"` // YYYY-MM-DD in the report's time zone
-	SavedAt string          `json:"saved_at"`
+	Date    string `json:"date"` // YYYY-MM-DD in the report's time zone
+	SavedAt string `json:"saved_at"`
+	// Source: "run" (or empty, from before imports) for a review run here;
+	// "report" for an imported Excel report; "manual" for a CSV row
+	Source  string          `json:"source,omitempty"`
 	Metrics []HistoryMetric `json:"metrics"`
 }
 
@@ -77,11 +80,8 @@ func remaining(m Metric) float64 {
 
 // burnUnit names what a metric's remaining work counts.
 func burnUnit(m Metric) string {
-	switch m.Key {
-	case "team":
+	if m.Key == "team" {
 		return "teams"
-	case "services":
-		return "services"
 	}
 	return m.Unit
 }
@@ -92,29 +92,32 @@ func (h *HistoryStore) Save(r *Report) error {
 	if r == nil || r.Day == "" || r.SeasonStart == "" || r.TargetDate == "" {
 		return errors.New("report has no date or season")
 	}
-	snap := Snapshot{Date: r.Day, SavedAt: time.Now().Format(time.RFC3339)}
+	snap := Snapshot{Date: r.Day, SavedAt: time.Now().Format(time.RFC3339), Source: sourceRun}
 	for _, m := range r.Metrics {
 		snap.Metrics = append(snap.Metrics, HistoryMetric{m.Key, m.Name, burnUnit(m), remaining(m), m.Den, m.Pct, m.Status})
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	key := seasonKey(r.SeasonStart, r.TargetDate)
+	return h.write(func(next map[string]SeasonHistory) { putDay(next, r.SeasonStart, r.TargetDate, snap) })
+}
+
+const (
+	sourceRun    = "run"
+	sourceReport = "report"
+	sourceManual = "manual"
+)
+
+// fromRun tells whether a saved day came from a review run in this app.
+func (s Snapshot) fromRun() bool { return s.Source == "" || s.Source == sourceRun }
+
+// write applies change to a copy of the seasons and saves it; the copy only
+// replaces the seasons in memory once the file is written. Hold h.mu.
+func (h *HistoryStore) write(change func(next map[string]SeasonHistory)) error {
 	next := make(map[string]SeasonHistory, len(h.seasons)+1)
 	for k, v := range h.seasons {
 		next[k] = v
 	}
-	s := next[key]
-	s.SeasonStart, s.TargetDate = r.SeasonStart, r.TargetDate
-	days := []Snapshot{}
-	for _, d := range s.Days {
-		if d.Date != snap.Date {
-			days = append(days, d)
-		}
-	}
-	days = append(days, snap)
-	sort.Slice(days, func(i, j int) bool { return days[i].Date < days[j].Date })
-	s.Days = days
-	next[key] = s
+	change(next)
 	b, err := json.MarshalIndent(next, "", "  ")
 	if err != nil {
 		return err
@@ -124,6 +127,23 @@ func (h *HistoryStore) Save(r *Report) error {
 	}
 	h.seasons = next
 	return nil
+}
+
+// putDay sets the snapshot of snap.Date, replacing any there.
+func putDay(m map[string]SeasonHistory, start, target string, snap Snapshot) {
+	key := seasonKey(start, target)
+	s := m[key]
+	s.SeasonStart, s.TargetDate = start, target
+	days := []Snapshot{}
+	for _, d := range s.Days {
+		if d.Date != snap.Date {
+			days = append(days, d)
+		}
+	}
+	days = append(days, snap)
+	sort.Slice(days, func(i, j int) bool { return days[i].Date < days[j].Date })
+	s.Days = days
+	m[key] = s
 }
 
 // Season returns the saved days of one season.
@@ -152,6 +172,7 @@ type Burndown struct {
 	TargetDate  string       `json:"target_date"`
 	Deadline    string       `json:"deadline"` // YYYY-MM-DD: the ideal line reaches zero here
 	Dates       []string     `json:"dates"`    // YYYY-MM-DD
+	Sources     []string     `json:"sources"`  // per date: run, report, manual, or "" (no data)
 	HasIdeal    bool         `json:"has_ideal"`
 	Note        string       `json:"note"`
 	Metrics     []BurnSeries `json:"metrics"`
@@ -163,7 +184,7 @@ func fptr(v float64) *float64 { return &v }
 // runs from the first day's remaining work to zero on the season start, and is
 // only drawn when history begins before the season start.
 func BuildBurndown(s SeasonHistory) *Burndown {
-	b := &Burndown{SeasonStart: s.SeasonStart, TargetDate: s.TargetDate, Dates: []string{}, Metrics: []BurnSeries{}}
+	b := &Burndown{SeasonStart: s.SeasonStart, TargetDate: s.TargetDate, Dates: []string{}, Sources: []string{}, Metrics: []BurnSeries{}}
 	deadline, err := time.Parse("01-02-2006", s.SeasonStart)
 	if err == nil {
 		b.Deadline = deadline.Format(dayLayout)
@@ -173,12 +194,16 @@ func BuildBurndown(s SeasonHistory) *Burndown {
 		return b
 	}
 	for _, d := range s.Days {
-		b.Dates = append(b.Dates, d.Date)
+		src := d.Source
+		if d.fromRun() {
+			src = sourceRun
+		}
+		b.Dates, b.Sources = append(b.Dates, d.Date), append(b.Sources, src)
 	}
 	first := s.Days[0].Date
 	b.HasIdeal = b.Deadline != "" && first < b.Deadline
 	if b.HasIdeal && s.Days[len(s.Days)-1].Date < b.Deadline {
-		b.Dates = append(b.Dates, b.Deadline) // the ideal line ends here
+		b.Dates, b.Sources = append(b.Dates, b.Deadline), append(b.Sources, "") // the ideal line ends here
 	}
 	if !b.HasIdeal && b.Deadline != "" {
 		b.Note = fmt.Sprintf("History starts on %s, on or after the season start (%s), so there is no ideal line: only the actual trend is shown.",
@@ -189,7 +214,7 @@ func BuildBurndown(s SeasonHistory) *Burndown {
 	seen := map[string]bool{}
 	for i := len(s.Days) - 1; i >= 0; i-- {
 		for _, m := range s.Days[i].Metrics {
-			if !seen[m.Key] {
+			if _, _, _, known := findBurnMetric(m.Key); known && !seen[m.Key] { // Services, saved before it was dropped, is left out
 				seen[m.Key] = true
 				order = append(order, m)
 			}
