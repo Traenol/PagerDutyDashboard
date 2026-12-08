@@ -43,8 +43,10 @@ type Report struct {
 	Metrics     []Metric `json:"metrics"`
 	// escalation policies on in-scope teams that no in-scope service uses
 	Serviceless []ServicelessEP `json:"serviceless"`
-	RedBelow    float64         `json:"red_below"`
-	AmberBelow  float64         `json:"amber_below"`
+	// the exclusion settings the run used, for the export's Exclusions sheet
+	Exclusions []Exclusion `json:"exclusions"`
+	RedBelow   float64     `json:"red_below"`
+	AmberBelow float64     `json:"amber_below"`
 	// for the burndown history: the day it ran and the season it covers
 	Day         string `json:"day"`          // YYYY-MM-DD in TimeZone
 	SeasonStart string `json:"season_start"` // MM-DD-YYYY
@@ -918,6 +920,7 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 
 	rep := &Report{
 		Serviceless: serviceless,
+		Exclusions:  buildExclusions(s, allUsers, allTeams, allSvcs),
 		GeneratedAt: now.Format("01-02-2006 15:04 MST"), TimeZone: s.TimeZone,
 		Day: now.Format(dayLayout), SeasonStart: s.SeasonStart, TargetDate: s.TargetDate,
 		Window:   fmt.Sprintf("%s → %s", fmtT(seasonStart), fmtT(targetEnd)),

@@ -183,6 +183,7 @@ func BuildWorkbook(r *Report, burn *Burndown) ([]byte, error) {
 		_ = f.AutoFilter(sh, "A1:"+last, nil)
 		_ = f.SetPanes(sh, &excelize.Panes{Freeze: true, YSplit: 1, TopLeftCell: "A2", ActivePane: "bottomLeft"})
 	}
+	addExclusions(f, r.Exclusions, head, wrap)
 	var buf bytes.Buffer
 	if err := f.Write(&buf); err != nil {
 		return nil, err
