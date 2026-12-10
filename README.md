@@ -51,12 +51,14 @@ The **Responder Drill** tab pages on-call responders through temporary PagerDuty
 
 The program must be running (and the computer awake) for the review to happen on time; otherwise it runs at the next start. After a restart, work continues from the saved state.
 
+Both the plan export and the drill report have an **EP users** sheet: everyone on each escalation policy in the drill (direct targets, schedule members and team targets), with name and email, whether or not they are on call during a phase. The plan's "Users who could be paged" column, by contrast, only covers the phase's time window. The list is taken when the drill is planned, so a drill planned before this sheet existed needs planning again to fill it.
+
 The drill report uses the readiness colours, graded with the Red and Amber thresholds from Settings (taken when the drill is planned).
 
 **Metrics** cover reviewed incidents. An incident resolved without being acknowledged counts as resolved, not acknowledged. Incidents whose data could not be gathered are listed under failures and left out of the percentages.
 
 **Data files** (`drill_data/`, git-ignored, contains names; the API key is never stored)
-- `drills/<id>.json` – config, plan, phase state, service and incident IDs, gathered data and report
+- `drills/<id>.json` – config, the names and emails of everyone on each policy, plan, phase state, service and incident IDs, gathered data and report
 - `audit.jsonl` – audit log, one JSON entry per line (Audit Log tab, with Excel export)
 
 Do not delete `drill_data/` while a drill is active: it is the record of which services to remove.

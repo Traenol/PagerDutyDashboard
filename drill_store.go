@@ -80,6 +80,8 @@ type PlanEP struct {
 	ServiceName string    `json:"service_name"`
 	Users       []UserRef `json:"users"`
 	Primary     []UserRef `json:"primary,omitempty"` // level 1 on-calls
+	// Members is everyone on the policy, on call or not; nil in older plans.
+	Members []EPMember `json:"members"`
 	// OverlapAccepted: the operator accepted this policy sharing people with
 	// another policy of its phase.
 	OverlapAccepted bool   `json:"overlap_accepted,omitempty"`

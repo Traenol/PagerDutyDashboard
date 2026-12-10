@@ -356,10 +356,14 @@ func (e *Engine) planEPs(ctx context.Context, c *Client, cfg *DrillConfig) ([]*P
 	if len(eps) == 0 {
 		return nil, nil, errors.New("the selected teams have no escalation policies")
 	}
+	members, err := epMembers(ctx, c, eps, e.now())
+	if err != nil {
+		return nil, nil, err
+	}
 	var out []*PlanEP
 	for _, ep := range eps {
 		team := ep.Teams[0].ID
-		out = append(out, &PlanEP{EPID: ep.ID, Name: ep.Name, URL: ep.HTMLURL, TeamID: team, TeamName: names[team],
+		out = append(out, &PlanEP{EPID: ep.ID, Name: ep.Name, URL: ep.HTMLURL, TeamID: team, TeamName: names[team], Members: members[ep.ID],
 			ServiceName: serviceName(cfg.NameTemplate, cfg.RunLabel, ep.Name, names[team])})
 	}
 	return out, eps, nil

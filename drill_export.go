@@ -36,7 +36,7 @@ func columnWidth(c string) float64 {
 	case strings.HasSuffix(c, "URL") || c == "Error" || c == "Detail" || c == "Explanation" || c == "Failure reasons" ||
 		c == "Users notified" || c == "Acknowledgements" || strings.HasPrefix(c, "Users who") || strings.HasPrefix(c, "Service"):
 		return 45
-	case c == "Escalation policy" || c == "Metric" || c == "Item" || c == "Target" || c == "Value":
+	case c == "Email" || c == "Escalation policy" || c == "Metric" || c == "Item" || c == "Target" || c == "Value":
 		return 36
 	}
 	return 22
@@ -256,6 +256,7 @@ func PlanWorkbook(d *Drill) ([]byte, error) {
 	return workbook(
 		sheet{name: "Plan summary", cols: []string{"Item", "Value"}, rows: summary},
 		ov,
+		epUsersSheet(d),
 		sheet{name: "Escalation policies", cols: []string{"Phase", "Planned start", "Escalation policy", "Team", "Service to be created", "Users who are level 1", "Users who could be paged", "Failure reason", "URL"}, rows: rows},
 		sheet{name: "Short phases", cols: []string{"Explanation"}, rows: notes},
 	)
@@ -342,7 +343,7 @@ func ReportWorkbook(d *Drill) ([]byte, error) {
 			incidents.fill(i, 7, "na")
 		}
 	}
-	return workbook(overall, teams, phases, failures, incidents)
+	return workbook(overall, teams, phases, failures, incidents, epUsersSheet(d))
 }
 
 func AuditWorkbook(entries []AuditEntry) ([]byte, error) {
