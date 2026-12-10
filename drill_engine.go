@@ -485,6 +485,7 @@ func (e *Engine) CreatePlan(ctx context.Context, req PlanRequest) (err error) {
 	}
 	defer e.op.Unlock()
 	cfg := req.DrillConfig
+	cfg.ImportedFrom = "" // only ImportPlan sets it
 	if e.thresholds != nil {
 		cfg.RedBelow, cfg.AmberBelow = e.thresholds()
 	}
@@ -657,6 +658,9 @@ func (e *Engine) Regenerate(ctx context.Context) error {
 	if d.Status != StatusAwaiting {
 		return errors.New("a plan can only be regenerated before it is approved")
 	}
+	if d.Config.ImportedFrom != "" {
+		return errors.New("an imported plan keeps its phases: use re-plan only if a slot was missed, or discard it and import again")
+	}
 	return e.replan(ctx, d, "plan regenerated", nil)
 }
 
@@ -707,7 +711,8 @@ func (e *Engine) replan(ctx context.Context, d *Drill, action string, schedule *
 		return err
 	}
 	var keep, todo []*PlanEP
-	if len(ran) == 0 {
+	// an imported drill only ever re-plans the policies it already has
+	if len(ran) == 0 && cfg.ImportedFrom == "" {
 		todo = fresh
 	} else {
 		// EPs that ran or failed are consumed; the rest are planned again.
@@ -736,7 +741,7 @@ func (e *Engine) replan(ctx context.Context, d *Drill, action string, schedule *
 			}
 		}
 	}
-	plan := Plan{Seed: newSeed(), CreatedAt: e.now()}
+	plan := Plan{Seed: newSeed(), CreatedAt: e.now(), Changes: d.Plan.Changes}
 	first := len(ran) + 1
 	var done []*PlanEP // EPs that were paged: their responders count as reached
 	for _, p := range ran {

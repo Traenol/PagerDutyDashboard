@@ -52,6 +52,9 @@ type DrillConfig struct {
 	// PhaseSize caps the policies per phase (0 means the default).
 	PhaseCount int `json:"phase_count,omitempty"`
 	PhaseSize  int `json:"phase_size,omitempty"`
+	// ImportedFrom is the drill of the plan file this one was made from. Such a
+	// drill never gains policies: it can be re-planned but not regenerated.
+	ImportedFrom string `json:"imported_from,omitempty"`
 }
 
 const (
@@ -90,11 +93,13 @@ type PlanEP struct {
 }
 
 type Plan struct {
-	Seed       uint64     `json:"seed,string"` // string: exceeds JavaScript's integer range
-	CreatedAt  time.Time  `json:"created_at"`
-	EPs        []*PlanEP  `json:"eps"`
-	Notes      []string   `json:"notes"`              // why phases are under the size limit
-	Coverage   string     `json:"coverage,omitempty"` // scheduled drills: responders reached
+	Seed      uint64    `json:"seed,string"` // string: exceeds JavaScript's integer range
+	CreatedAt time.Time `json:"created_at"`
+	EPs       []*PlanEP `json:"eps"`
+	Notes     []string  `json:"notes"`              // why phases are under the size limit
+	Coverage  string    `json:"coverage,omitempty"` // scheduled drills: responders reached
+	// Changes: what differs in PagerDuty from the imported plan file
+	Changes    []string   `json:"changes,omitempty"`
 	Overlaps   []Overlap  `json:"overlaps,omitempty"` // unrun phases only
 	ApprovedAt *time.Time `json:"approved_at,omitempty"`
 }

@@ -103,7 +103,7 @@ func (m *mockPD) handle(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/escalation_policies":
 		var out []map[string]any
 		for _, id := range m.eps {
-			out = append(out, map[string]any{"id": id, "name": "EP " + id, "teams": []Ref{{ID: "T1"}}})
+			out = append(out, map[string]any{"id": id, "name": "EP " + id, "html_url": "https://x.pagerduty.com/escalation_policies/" + id, "teams": []Ref{{ID: "T1"}}})
 		}
 		list(w, "escalation_policies", out)
 	case r.URL.Path == "/oncalls":

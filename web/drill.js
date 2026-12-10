@@ -124,7 +124,7 @@
     let buttons = '';
     if (dry) buttons = btn('close-dry', 'Close dry run');
     else if (live) {
-      if (d.status === 'awaiting approval') buttons = btn('approve', 'Approve plan', 'act', off || pendingOverlaps > 0) + btn('regenerate', 'Regenerate', 'sec', off) + (ran ? '' : btn('discard', 'Discard', 'sec', off));
+      if (d.status === 'awaiting approval') buttons = btn('approve', 'Approve plan', 'act', off || pendingOverlaps > 0) + (d.config.imported_from ? '' : btn('regenerate', 'Regenerate', 'sec', off)) + (ran ? '' : btn('discard', 'Discard', 'sec', off));
       if (d.status === 'approved') buttons = btn('start', next ? `Start phase ${next.number}` : 'Start phase', 'act', off || !!running || !next || slot === 'early' || slot === 'missed') + btn('replan', 'Re-plan remaining phases', 'sec', off || !!running || !next);
       if (d.status !== 'planning' && (ran || d.status === 'approved')) buttons += btn('end', 'End drill', 'sec', off);
     }
@@ -134,6 +134,7 @@
     let html = `<div class="box"><h3 style="margin-top:0">Drill ${dry ? 'preview' : esc(d.id)} — ${esc(status)}</h3>
       <div class="muted">Teams: ${esc((d.config.team_names || []).join(', '))} · Names: <code>${esc(d.config.name_template)}</code> · Run label: ${esc(d.config.run_label || '—')} · From: ${esc(d.config.from_email || '—')}</div>
       <div class="muted">Phases: ${d.config.phase_count ? `exactly ${d.config.phase_count}, spread evenly` : 'as few as possible'} · up to ${d.config.phase_size || st.phase_size} policies per phase</div>
+      ${d.config.imported_from ? `<div class="muted">Imported from ${esc(d.config.imported_from)}: only the escalation policies in that file are drilled.</div>` : ''}
       ${d.config.schedule ? `<div class="muted">Schedule: ${esc(scheduleText(d.config.schedule))}</div>` : ''}
       ${live && !running && next && next.planned_start ? `<div class="${slot === 'missed' ? 'err' : ''}">Next: phase ${next.number}, planned ${esc(planned(next))}, start by ${esc(when(next.start_by))}${slot === 'missed' ? ' — this slot was missed. Re-plan the remaining phases.' : slot === 'open' ? ' — open now' : ' — not open yet'}</div>` : ''}
       ${live && d.status === 'awaiting approval' && pendingOverlaps ? `<div class="err">${pendingOverlaps === 1 ? '1 overlap needs' : pendingOverlaps + ' overlaps need'} a decision before the plan can be approved (see Overlaps below).</div>` : ''}
@@ -231,6 +232,7 @@
     const phases = d.phases || [];
     return `<div class="box"><h3 style="margin-top:0">Drill plan</h3>
       <p>${phases.length} phases: ${phases.map(p => `phase ${p.number} has ${p.ep_ids.length}`).join(', ') || 'none'} · ${failed.length} failed EPs · seed ${esc(d.plan.seed)}${d.plan.approved_at ? ' · approved ' + esc(when(d.plan.approved_at)) : ''}</p>
+      ${(d.plan.changes || []).length ? `<h4 class="err">Changed since the imported file</h4><div class="tw">${d.plan.changes.map(n => `<div>${esc(n)}</div>`).join('')}</div>` : ''}
       ${d.plan.coverage ? `<p><b>${esc(d.plan.coverage)}</b></p>` : ''}
       ${d.config.schedule ? `<h4>Phase times</h4>${table(['Phase', 'Planned start', 'Start no later than', 'EPs'], phases.map(p => [p.number, esc(planned(p)), esc(when(p.start_by)), p.ep_ids.length]))}` : ''}
       ${(d.plan.notes || []).length ? `<h4>Why some phases are short</h4><div class="tw">${d.plan.notes.map(n => `<div>${esc(n)}</div>`).join('')}</div>` : ''}
@@ -306,6 +308,27 @@
     const ok = await call('plan', { team_ids: picked().map(i => i.value), name_template: $('d-template').value, run_label: $('d-label').value, from_email: $('d-from').value, dry_run: isDry, schedule: schedule(), phase_count: +$('d-count').value.trim() || 0, phase_size: +$('d-size').value.trim() || 0 });
     $('d-generate').disabled = false; $('d-generate').textContent = 'Generate plan';
     if (ok) { dry = isDry; viewId = ''; shown = ''; refresh(); }
+  };
+
+  $('d-import').onclick = () => $('d-file').click();
+  $('d-file').onchange = async () => {
+    const file = $('d-file').files[0];
+    if (!file) return;
+    const body = new FormData();
+    body.append('file', file);
+    body.append('from_email', $('d-from').value);
+    $('d-file').value = ''; // so the same file can be chosen again
+    $('d-import').disabled = true; $('d-import').textContent = 'Importing…'; fail('');
+    try {
+      const r = await fetch('/api/drill/import', { method: 'POST', headers: { 'X-Requested-With': H['X-Requested-With'] }, body });
+      const d = await r.json();
+      if (!r.ok) fail(d.error || 'failed (' + r.status + ')');
+      else { dry = false; viewId = ''; shown = ''; }
+    } catch (e) {
+      fail('Could not reach the program (is it still running?)');
+    }
+    $('d-import').disabled = false; $('d-import').textContent = 'Import plan file';
+    await refresh();
   };
 
   // ---- audit log ----

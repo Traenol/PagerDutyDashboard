@@ -111,6 +111,9 @@
     </div>
     <label class="check"><input type="checkbox" id="d-dry" checked> Dry run (show the plan only; no changes in PagerDuty)</label>
     <p><button class="act" id="d-generate">Generate plan</button></p>
+    <h4>Or run a plan you exported earlier</h4>
+    <div class="muted">Choose a file made with <b>Export plan</b>, for example from a dry run. Only the escalation policies in it are drilled, in the same phases and times, so teams added since are left out. It uses the PagerDuty user email above; nothing else on this form. You still review and approve it before anything is paged.</div>
+    <p><button type="button" class="sec" id="d-import">Import plan file</button><input type="file" id="d-file" accept=".xlsx" class="hide"></p>
   </div>
   <div id="d-view"></div>
   <dialog id="d-dialog"></dialog>

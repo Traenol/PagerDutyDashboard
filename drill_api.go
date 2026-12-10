@@ -132,6 +132,20 @@ func (e *Engine) register(mux *http.ServeMux) {
 	post("plan", func(w http.ResponseWriter, r *http.Request, b drillBody) {
 		reply(w, ok, e.CreatePlan(r.Context(), b.PlanRequest))
 	})
+	mux.HandleFunc("/api/drill/import", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 20<<20)
+		f, _, err := r.FormFile("file")
+		if err != nil {
+			reply(w, nil, fmt.Errorf("could not read the upload (20 MB at most): %w", err))
+			return
+		}
+		defer f.Close()
+		reply(w, ok, e.ImportPlan(r.Context(), f, r.FormValue("from_email")))
+	})
 	post("approve", func(w http.ResponseWriter, r *http.Request, b drillBody) {
 		reply(w, ok, e.Approve(b.Seed, b.Confirm))
 	})

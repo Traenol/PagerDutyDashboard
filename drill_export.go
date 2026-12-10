@@ -215,6 +215,7 @@ func PlanWorkbook(d *Drill) ([]byte, error) {
 		{"Service name convention", d.Config.NameTemplate}, {"Run label", d.Config.RunLabel},
 		{"Schedule", d.Config.Schedule.String()}, {"Responders reached", d.Plan.Coverage},
 		{"Overlaps", overlapSummary(d.Plan.Overlaps)},
+		{"Imported from", d.Config.ImportedFrom},
 		{"Phase count requested", phaseCountText(d.Config.PhaseCount)}, {"Policies per phase (most)", d.Config.size(phaseSize)},
 		{"Phases", len(d.Phases)}, {"Escalation policies in phases", phased}, {"Failed escalation policies", failed},
 		{"Seed", strconv.FormatUint(d.Plan.Seed, 10)}, {"Generated", stamp(&d.Plan.CreatedAt)}, {"Approved", stamp(d.Plan.ApprovedAt)},
@@ -228,6 +229,9 @@ func PlanWorkbook(d *Drill) ([]byte, error) {
 	var notes [][]any
 	for _, n := range d.Plan.Notes {
 		notes = append(notes, []any{n})
+	}
+	for _, n := range d.Plan.Changes {
+		summary = append(summary, []any{"Changed since the imported file", n})
 	}
 	var overlaps [][]any
 	ov := sheet{name: "Overlaps", cols: []string{"Phase", "Planned start", "Person", "Kind", "Policies (level)", "Teams", "Decision"}}

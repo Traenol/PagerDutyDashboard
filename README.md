@@ -51,6 +51,8 @@ The **Responder Drill** tab pages on-call responders through temporary PagerDuty
 
 The program must be running (and the computer awake) for the review to happen on time; otherwise it runs at the next start. After a restart, work continues from the saved state.
 
+**Running a plan you exported earlier:** on the Responder Drill tab, **Import plan file** takes a file made with Export plan, including one from a dry run. Enter the PagerDuty user email first. Only the escalation policies in the file are drilled, with the same service names, phases and planned times, so teams or policies added since are left out. The imported drill still needs approval, and each phase is started by hand. On-calls are read again at import: the page lists anyone who can now be paged but was not in the file, and any policy that can no longer be drilled. An imported plan cannot be regenerated. If a time slot is missed, re-planning only rearranges the imported policies.
+
 Both the plan export and the drill report have an **EP users** sheet: everyone on each escalation policy in the drill (direct targets, schedule members and team targets), with name and email, whether or not they are on call during a phase. The plan's "Users who could be paged" column, by contrast, only covers the phase's time window. The list is taken when the drill is planned, so a drill planned before this sheet existed needs planning again to fill it.
 
 The drill report uses the readiness colours, graded with the Red and Amber thresholds from Settings (taken when the drill is planned).
