@@ -85,6 +85,8 @@ type PlanEP struct {
 	Primary     []UserRef `json:"primary,omitempty"` // level 1 on-calls
 	// Members is everyone on the policy, on call or not; nil in older plans.
 	Members []EPMember `json:"members"`
+	// Path is the policy's escalation rules; nil in older plans.
+	Path *EPPath `json:"path,omitempty"`
 	// OverlapAccepted: the operator accepted this policy sharing people with
 	// another policy of its phase.
 	OverlapAccepted bool   `json:"overlap_accepted,omitempty"`
@@ -168,10 +170,12 @@ type Drill struct {
 	Plan      Plan         `json:"plan"`
 	Phases    []*Phase     `json:"phases"`
 	Report    *DrillReport `json:"report,omitempty"`
-	Ending    string       `json:"ending,omitempty"` // end requested: "review" or "cancel"
-	EndedAt   *time.Time   `json:"ended_at,omitempty"`
-	EndNote   string       `json:"end_note,omitempty"`
-	Error     string       `json:"error,omitempty"` // last engine error, shown to the user
+	// Simulation is set on a mock drill: invented responses, never saved.
+	Simulation *Simulation `json:"simulation,omitempty"`
+	Ending     string      `json:"ending,omitempty"` // end requested: "review" or "cancel"
+	EndedAt    *time.Time  `json:"ended_at,omitempty"`
+	EndNote    string      `json:"end_note,omitempty"`
+	Error      string      `json:"error,omitempty"` // last engine error, shown to the user
 }
 
 func (d *Drill) planEP(id string) *PlanEP {

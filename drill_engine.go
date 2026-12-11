@@ -56,6 +56,11 @@ func NewEngine(store *DrillStore, client func() (*Client, error), teamList func(
 	if err != nil {
 		return nil, fmt.Errorf("load drills: %w", err)
 	}
+	for _, d := range drills {
+		if d.Report != nil { // recompute so that older drills show the current metrics
+			d.Report = buildReport(d, d.Report.GeneratedAt)
+		}
+	}
 	return &Engine{
 		store: store, client: client, teamList: teamList, actor: actor,
 		now: time.Now, wait: drillWait, poll: statusPoll, retry: 30 * time.Second, size: phaseSize,
@@ -363,7 +368,7 @@ func (e *Engine) planEPs(ctx context.Context, c *Client, cfg *DrillConfig) ([]*P
 	var out []*PlanEP
 	for _, ep := range eps {
 		team := ep.Teams[0].ID
-		out = append(out, &PlanEP{EPID: ep.ID, Name: ep.Name, URL: ep.HTMLURL, TeamID: team, TeamName: names[team], Members: members[ep.ID],
+		out = append(out, &PlanEP{EPID: ep.ID, Name: ep.Name, URL: ep.HTMLURL, TeamID: team, TeamName: names[team], Members: members[ep.ID], Path: pathOf(ep),
 			ServiceName: serviceName(cfg.NameTemplate, cfg.RunLabel, ep.Name, names[team])})
 	}
 	return out, eps, nil
@@ -475,6 +480,8 @@ func (e *Engine) withSchedule(sc *Schedule) (*Schedule, error) {
 type PlanRequest struct {
 	DrillConfig
 	DryRun bool `json:"dry_run"`
+	// Simulate makes a mock drill: a dry run with invented responses and a full report.
+	Simulate bool `json:"simulate"`
 }
 
 // CreatePlan generates a drill plan. It only reads from PagerDuty. A dry run is
@@ -492,7 +499,13 @@ func (e *Engine) CreatePlan(ctx context.Context, req PlanRequest) (err error) {
 	cfg.TeamIDs = cleanList(cfg.TeamIDs)
 	cfg.RunLabel, cfg.FromEmail = strings.TrimSpace(cfg.RunLabel), strings.TrimSpace(cfg.FromEmail)
 	action := "drill start"
-	if req.DryRun {
+	if req.Simulate {
+		req.DryRun = true // a mock drill never creates anything
+	}
+	switch {
+	case req.Simulate:
+		action = "mock drill"
+	case req.DryRun:
 		action = "dry run"
 	}
 	var d *Drill
@@ -560,6 +573,9 @@ func (e *Engine) CreatePlan(ctx context.Context, req PlanRequest) (err error) {
 			e.mu.Lock()
 			defer e.mu.Unlock()
 			apply()
+			if req.Simulate {
+				simulate(d, e.now())
+			}
 			e.dryRun = d
 			return nil
 		}
@@ -587,6 +603,50 @@ func checkUser(ctx context.Context, c *Client, email string) error {
 		}
 	}
 	return fmt.Errorf("no PagerDuty user has the email %q", email)
+}
+
+// Rebuild recomputes a drill's report from its saved data. Drills planned
+// before escalation rules were recorded get the policies' current rules.
+func (e *Engine) Rebuild(ctx context.Context, id string) (err error) {
+	if !e.op.TryLock() {
+		return errBusy
+	}
+	defer e.op.Unlock()
+	e.mu.Lock()
+	d := e.findLocked(id)
+	missing := false
+	if d != nil {
+		for _, ep := range d.Plan.EPs {
+			missing = missing || ep.Path == nil
+		}
+	}
+	e.mu.Unlock()
+	if d == nil {
+		return errors.New("no such drill")
+	}
+	defer func() { e.audit(d, 0, e.actor, "report rebuild", "", err, "") }()
+	paths := map[string]*EPPath{}
+	if missing {
+		c, err := e.client()
+		if err != nil {
+			return err
+		}
+		all, err := fetchAll[EscalationPolicy](ctx, c, "/escalation_policies", nil, "escalation_policies")
+		if err != nil {
+			return err
+		}
+		for _, ep := range all {
+			paths[ep.ID] = pathOf(ep)
+		}
+	}
+	return e.update(d, func() {
+		for _, ep := range d.Plan.EPs {
+			if ep.Path == nil {
+				ep.Path = paths[ep.EPID]
+			}
+		}
+		d.Report = buildReport(d, e.now())
+	})
 }
 
 // begin locks out other actions and returns the active drill.

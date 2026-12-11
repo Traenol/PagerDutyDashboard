@@ -39,6 +39,12 @@ func columnWidth(c string) float64 {
 	case c == "Email" || c == "Escalation policy" || c == "Metric" || c == "Item" || c == "Target" || c == "Value":
 		return 36
 	}
+	switch c {
+	case "Scenario", "Expected result", "Failed notifications", "Failure statuses":
+		return 45
+	case "Target", "Expected from script", "Reported":
+		return 32
+	}
 	return 22
 }
 
@@ -266,8 +272,32 @@ func PlanWorkbook(d *Drill) ([]byte, error) {
 	)
 }
 
-func statsRow(s Stats) []any {
-	return []any{s.Team, s.Incidents, s.Reviewed, minutes(s.MTTASeconds), s.Responders, s.Ackers, orNA(s.PctAcknowledged), orNA(s.PctResolved), s.FailedEPs, strings.Join(s.FailureReasons, "\n")}
+const simulatedNote = "SIMULATED: mock drill with invented responses. Nobody was paged and nothing was created in PagerDuty."
+
+func resultText(status string) string {
+	switch status {
+	case "green":
+		return "Met"
+	case "red":
+		return "Missed"
+	case "amber":
+		return "Review"
+	case "na":
+		return "n/a"
+	}
+	return ""
+}
+
+func metricSheet(name string, rows []MetricRow) sheet {
+	s := sheet{name: name, cols: []string{"Metric", "Value", "Target", "Result", "Detail"}}
+	for i, m := range rows {
+		s.rows = append(s.rows, []any{m.Name, m.Value, m.Target, resultText(m.Status), m.Detail})
+		if m.Status != "" {
+			s.fill(i, 1, m.Status)
+			s.fill(i, 3, m.Status)
+		}
+	}
+	return s
 }
 
 func ReportWorkbook(d *Drill) ([]byte, error) {
@@ -276,41 +306,41 @@ func ReportWorkbook(d *Drill) ([]byte, error) {
 		return nil, fmt.Errorf("no report has been saved yet")
 	}
 	o := r.Overall
+	sim := d.Simulation
 
-	overall := sheet{name: "Overall summary", title: "PagerDuty Responder Drill Report", cols: []string{"Metric", "Value", "Status", "Detail"},
-		info: [][2]any{
-			{"Generated", stamp(&r.GeneratedAt)}, {"Drill", d.ID + " (" + d.Status + ")"}, {"Teams", strings.Join(d.Config.TeamNames, "; ")},
-			{"Thresholds", fmt.Sprintf("Red < %.0f%%, Amber < %.0f%%, Green ≥ %.0f%%", r.RedBelow, r.AmberBelow, r.AmberBelow)},
-		}}
-	add := func(metric string, value any, status, detail string) {
-		overall.rows = append(overall.rows, []any{metric, value, status, detail})
-		if status != "" {
-			overall.fill(len(overall.rows)-1, 1, status)
-			overall.fill(len(overall.rows)-1, 2, status)
+	overall := metricSheet("Success metrics", r.Success)
+	overall.title = "PagerDuty Responder Drill Report"
+	status := d.ID + " (" + d.Status + ")"
+	overall.info = [][2]any{{"Generated", stamp(&r.GeneratedAt)}, {"Drill", status}, {"Teams", strings.Join(d.Config.TeamNames, "; ")}}
+	if sim != nil {
+		overall.title += " - SIMULATED"
+		overall.info = append([][2]any{{"Note", simulatedNote}}, overall.info...)
+	}
+	diag := metricSheet("Diagnostic metrics", r.Diagnostics)
+
+	channels := sheet{name: "Notification channels", cols: []string{"Channel", "Sent", "Failed", "Failure statuses", "Responders reached", "First acknowledgements"}}
+	for i, c := range r.Channels {
+		channels.rows = append(channels.rows, []any{c.Channel, c.Sent, c.Failed, c.Failures, c.Reached, c.Acks})
+		if c.Failed > 0 {
+			channels.fill(i, 2, "red")
 		}
 	}
-	add("% incidents acknowledged", pctText(o.PctAcknowledged), pctStatus(r, o.PctAcknowledged), fmt.Sprintf("%d of %d reviewed incidents", o.Acknowledged, o.Reviewed))
-	add("% incidents resolved by responders", pctText(o.PctResolved), pctStatus(r, o.PctResolved), fmt.Sprintf("%d of %d reviewed incidents", o.Resolved, o.Reviewed))
-	add("MTTA (minutes)", minutes(o.MTTASeconds), "", "acknowledged incidents only")
-	add("Total responders notified", o.Responders, "", "")
-	add("Unique responders who acknowledged", o.Ackers, "", "")
-	add("Phases run", r.PhasesRun, "", "")
-	add("EPs run", r.EPsRun, "", "")
-	add("EPs failed", o.FailedEPs, zeroIsGood(o.FailedEPs), "see the Failures sheet")
-	add("Incidents created", o.Incidents, "", "")
-	add("Total notifications", r.Notifications, "", "")
-	for _, t := range notifyTypes {
-		add("Notifications: "+t, r.ByType[t], "", "")
-	}
-	add("Cleanup failures", r.CleanupFailures, zeroIsGood(r.CleanupFailures), "services that could not be removed")
 
-	teams := sheet{name: "Team summary", cols: []string{"Team", "Incidents", "Reviewed", "MTTA (minutes)", "Responders notified", "Responders who acknowledged", "% acknowledged", "% resolved by responders", "Failed EPs", "Failure reasons"}}
-	for i, s := range r.Teams {
-		teams.rows = append(teams.rows, statsRow(s))
-		teams.fill(i, 6, pctStatus(r, s.PctAcknowledged))
-		teams.fill(i, 7, pctStatus(r, s.PctResolved))
-		teams.fill(i, 8, zeroIsGood(s.FailedEPs))
+	teams := sheet{name: "Team summary", cols: []string{"Team", "In scope", "Tested", "Coverage %", "Reviewed", "% acknowledged", "MTTA (minutes)", "% within 5 minutes", "% unanswered", "Still escalating", "Level 1", "Level 2", "Level 3", "Level 4+", "Escalation effectiveness %", "Responders notified", "Responders who acknowledged", "Failed EPs", "Failure reasons"}}
+	for i, t := range r.Teams {
+		teams.rows = append(teams.rows, []any{t.Team, t.InScope, t.Tested, orNA(t.Coverage), t.Reviewed, orNA(t.PctAcknowledged), minutes(t.MTTASeconds), orNA(t.PctTimely), orNA(t.PctUnanswered), t.Unfinished,
+			t.Levels[0], t.Levels[1], t.Levels[2], t.Levels[3], orNA(t.PctEffective), t.Responders, t.Ackers, t.FailedEPs, strings.Join(t.FailureReasons, "\n")})
+		for col, key := range map[int]string{3: "coverage", 5: "acked", 6: "mtta", 7: "timely", 8: "unanswered", 14: "effective"} {
+			teams.fill(i, col, t.Status[key])
+		}
+		teams.fill(i, 17, zeroIsGood(t.FailedEPs))
 	}
+
+	activity := sheet{name: "Activity", cols: []string{"Item", "Value"}, rows: [][]any{
+		{"Phases run", r.PhasesRun}, {"EPs run", r.EPsRun}, {"Incidents created", o.Incidents}, {"Failed EPs", o.FailedEPs},
+		{"Total responders notified", o.Responders}, {"Unique responders who acknowledged", o.Ackers}, {"Total notifications", r.Notifications},
+		{"Incidents resolved by responders", o.Resolved}, {"Cleanup failures", r.CleanupFailures}}}
+
 	phases := sheet{name: "Phases", cols: []string{"Phase", "Status", "EPs", "Incidents", "Started", "Review due", "Ended"}}
 	for i, p := range r.Phases {
 		phases.rows = append(phases.rows, []any{p.Number, p.Status, p.EPs, p.Incidents, stamp(p.StartedAt), stamp(p.ReviewDue), stamp(p.EndedAt)})
@@ -332,22 +362,50 @@ func ReportWorkbook(d *Drill) ([]byte, error) {
 		failures.rows = append(failures.rows, []any{f.Kind, phase, f.Team, f.EP, f.ServiceID, f.ServiceName, f.Error})
 		failures.fill(i, 0, "red")
 	}
-	incidents := sheet{name: "Incidents", cols: []string{"Phase", "Team", "Escalation policy", "Service", "Incident ID", "Incident URL", "Created", "Status at gather", "Time to acknowledge (minutes)", "Users notified", "Notifications", "Acknowledgements", "Escalations", "Resolved by"}}
+	incidents := sheet{name: "Incidents", cols: []string{"Phase", "Team", "Escalation policy", "Service", "Incident ID", "Incident URL", "Created", "Outcome", "Time to acknowledge (minutes)", "Within 5 minutes", "Level at acknowledgement", "Method", "Failed notifications", "Status at gather", "Users notified", "Notifications", "Acknowledgements", "Escalations", "Resolved by"}}
 	for i, in := range r.Incidents {
-		incidents.rows = append(incidents.rows, []any{in.Phase, in.Team, in.EP, in.Service, in.IncidentID, in.URL, stamp(in.CreatedAt), in.Status, minutes(in.MTTASeconds),
-			strings.Join(in.Notified, "\n"), in.Notices, strings.Join(in.Acks, "\n"), in.Escalations, in.ResolvedBy})
-		switch in.Status {
-		case "resolved":
+		var level any = ""
+		within := ""
+		if in.Level > 0 {
+			level = in.Level
+		}
+		if in.MTTASeconds != nil {
+			within = "No"
+			if *in.MTTASeconds <= timelyWindow.Seconds() {
+				within = "Yes"
+			}
+		}
+		incidents.rows = append(incidents.rows, []any{in.Phase, in.Team, in.EP, in.Service, in.IncidentID, in.URL, stamp(in.CreatedAt), in.Outcome, minutes(in.MTTASeconds), within, level, in.Method,
+			strings.Join(in.Failed, "\n"), in.Status, strings.Join(in.Notified, "\n"), in.Notices, strings.Join(in.Acks, "\n"), in.Escalations, in.ResolvedBy})
+		switch {
+		case within == "Yes":
 			incidents.fill(i, 7, "green")
-		case "acknowledged":
-			incidents.fill(i, 7, "amber")
-		case "triggered":
+		case in.Outcome == "unanswered":
 			incidents.fill(i, 7, "red")
-		default:
-			incidents.fill(i, 7, "na")
+		case in.Outcome != "":
+			incidents.fill(i, 7, "amber")
 		}
 	}
-	return workbook(overall, teams, phases, failures, incidents, epUsersSheet(d))
+
+	sheets := []sheet{overall, diag, teams, channels, incidents, failures, phases, activity}
+	if sim == nil {
+		return workbook(append(sheets, epUsersSheet(d))...)
+	}
+	// no real names in a simulated report; the script and checks instead
+	checks := sheet{name: "Simulation check", cols: []string{"Metric", "Expected from script", "Reported", "Match"}}
+	for i, c := range sim.Checks {
+		match, fill := "Yes", "green"
+		if !c.Match {
+			match, fill = "NO", "red"
+		}
+		checks.rows = append(checks.rows, []any{c.Metric, c.Expected, c.Reported, match})
+		checks.fill(i, 3, fill)
+	}
+	script := sheet{name: "Simulation script", cols: []string{"Team", "Escalation policy", "Scenario", "Expected result"}}
+	for _, x := range sim.Script {
+		script.rows = append(script.rows, []any{x.Team, x.EP, x.Scenario, x.Expected})
+	}
+	return workbook(append(sheets, checks, script)...)
 }
 
 func AuditWorkbook(entries []AuditEntry) ([]byte, error) {

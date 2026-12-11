@@ -55,7 +55,28 @@ The program must be running (and the computer awake) for the review to happen on
 
 Both the plan export and the drill report have an **EP users** sheet: everyone on each escalation policy in the drill (direct targets, schedule members and team targets), with name and email, whether or not they are on call during a phase. The plan's "Users who could be paged" column, by contrast, only covers the phase's time window. The list is taken when the drill is planned, so a drill planned before this sheet existed needs planning again to fill it.
 
-The drill report uses the readiness colours, graded with the Red and Amber thresholds from Settings (taken when the drill is planned).
+### Drill report metrics
+
+Each metric is marked Met or Missed against a fixed target (the Red and Amber thresholds in Settings are for the Readiness Review only).
+
+| Success metric | Definition | Target |
+|---|---|---|
+| Drill Coverage | in-scope escalation policies with a test incident ÷ all policies in the drill plan, including failed and removed ones | 100% |
+| Acknowledgment Rate | incidents acknowledged ÷ incidents reviewed | ≥95% |
+| MTTA | average time from trigger to first acknowledgement | ≤5 minutes |
+| Timely Acknowledgment Rate | acknowledged within 5 minutes ÷ incidents reviewed | ≥90% |
+| Unanswered Escalation Rate | neither acknowledged nor resolved by a responder after every level and repeat ran out ÷ incidents reviewed. A policy that takes longer than the 90-minute review window is shown as still escalating instead | 0% |
+
+| Diagnostic metric | Definition | Target |
+|---|---|---|
+| Escalation Level at Acknowledgment | level being paged when first acknowledged (1, 2, 3, 4+) | baseline, mostly level 1 |
+| Responder Acknowledgment Method | phone, SMS, mobile app, web or other | baseline |
+| Notification Channel Effectiveness | per channel: sent, failed (with PagerDuty's status), responders reached, acknowledgements | baseline |
+| Escalation Policy Effectiveness | of incidents that escalated before anyone acknowledged, those where a different person was successfully notified | 100% |
+
+**Rebuild report** recalculates a drill from its saved incident logs. For a drill planned before escalation rules were recorded, it uses the policies' current rules.
+
+**Mock drill:** "Run mock drill (simulated)" plans the selected teams' policies like a dry run, invents responses covering each case (late, escalated, unanswered, failed delivery, not created) and shows the full report, with an Export button. Nobody is paged, nothing is saved, people appear as placeholders and the report is marked SIMULATED. "Run mock drill from a plan file" does the same for a file made with Export plan, with its policies, phases and planned times; no email is needed. Its "Simulation check" sheet compares each metric with the value expected from the script.
 
 **Metrics** cover reviewed incidents. An incident resolved without being acknowledged counts as resolved, not acknowledged. Incidents whose data could not be gathered are listed under failures and left out of the percentages.
 

@@ -32,13 +32,13 @@ func TestImportPlanRunsOnlyWhatWasExported(t *testing.T) {
 	m.oncall["E1"] = []string{"U1", "U9"}
 	m.mu.Unlock()
 
-	if err := e.ImportPlan(ctx, bytes.NewReader(file), ""); err == nil {
+	if err := e.ImportPlan(ctx, bytes.NewReader(file), "", false); err == nil {
 		t.Fatal("imported without an email")
 	}
-	if err := e.ImportPlan(ctx, strings.NewReader("junk"), "drill@example.com"); err == nil {
+	if err := e.ImportPlan(ctx, strings.NewReader("junk"), "drill@example.com", false); err == nil {
 		t.Fatal("imported junk")
 	}
-	if err := e.ImportPlan(ctx, bytes.NewReader(file), "drill@example.com"); err != nil {
+	if err := e.ImportPlan(ctx, bytes.NewReader(file), "drill@example.com", false); err != nil {
 		t.Fatal(err)
 	}
 	d := e.active()
@@ -74,6 +74,44 @@ func TestImportPlanRunsOnlyWhatWasExported(t *testing.T) {
 	}
 }
 
+// An imported plan can be run as a mock drill, even without an email.
+func TestMockDrillFromImportedPlan(t *testing.T) {
+	m := twoEPs(t)
+	e := testEngine(t, m, t.TempDir())
+	ctx := context.Background()
+	req := testRequest
+	req.DryRun = true
+	if err := e.CreatePlan(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	file, err := e.export("", true, PlanWorkbook)
+	if err != nil {
+		t.Fatal(err)
+	}
+	was := e.dryRun
+	m.mu.Lock()
+	m.eps = append(m.eps, "E3")
+	m.mu.Unlock()
+	if err := e.ImportPlan(ctx, bytes.NewReader(file), "", true); err != nil {
+		t.Fatal(err)
+	}
+	d := e.dryRun
+	if e.active() != nil || m.writes() != 0 || d.Simulation == nil || d.Config.ImportedFrom != was.ID {
+		t.Fatal(e.active(), m.writes(), d.Config.ImportedFrom)
+	}
+	if d.planEP("E3") != nil || d.Report.Overall.InScope != 2 || d.Report.Overall.Tested != 2 {
+		t.Fatalf("%+v", d.Report.Overall)
+	}
+	for _, c := range d.Simulation.Checks {
+		if !c.Match {
+			t.Fatalf("%+v", c)
+		}
+	}
+	if _, err := e.export("", true, ReportWorkbook); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestImportKeepsScheduleAndDropsDeletedPolicies(t *testing.T) {
 	m := twoEPs(t)
 	e := testEngine(t, m, t.TempDir())
@@ -93,7 +131,7 @@ func TestImportKeepsScheduleAndDropsDeletedPolicies(t *testing.T) {
 	m.mu.Lock()
 	m.eps = []string{"E1"} // E2 was deleted since
 	m.mu.Unlock()
-	if err := e.ImportPlan(ctx, bytes.NewReader(file), "drill@example.com"); err != nil {
+	if err := e.ImportPlan(ctx, bytes.NewReader(file), "drill@example.com", false); err != nil {
 		t.Fatal(err)
 	}
 	d := e.active()

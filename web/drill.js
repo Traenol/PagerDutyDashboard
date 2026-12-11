@@ -118,20 +118,22 @@
     const ran = phases.some(p => p.status !== 'pending');
     const off = busy || !!d.ending;
     const slot = slotState(next);
-    const status = dry ? 'dry run (nothing was created or saved)' : d.ending ? 'ending…' : d.status;
+    const sim = dry && !!d.simulation;
+    const status = sim ? 'mock drill (simulated: nothing was created, paged or saved)' : dry ? 'dry run (nothing was created or saved)' : d.ending ? 'ending…' : d.status;
 
     const pendingOverlaps = (d.plan.overlaps || []).filter(o => !o.accepted).length;
     let buttons = '';
-    if (dry) buttons = btn('close-dry', 'Close dry run');
+    if (dry) buttons = btn('close-dry', sim ? 'Close mock drill' : 'Close dry run');
     else if (live) {
       if (d.status === 'awaiting approval') buttons = btn('approve', 'Approve plan', 'act', off || pendingOverlaps > 0) + (d.config.imported_from ? '' : btn('regenerate', 'Regenerate', 'sec', off)) + (ran ? '' : btn('discard', 'Discard', 'sec', off));
       if (d.status === 'approved') buttons = btn('start', next ? `Start phase ${next.number}` : 'Start phase', 'act', off || !!running || !next || slot === 'early' || slot === 'missed') + btn('replan', 'Re-plan remaining phases', 'sec', off || !!running || !next);
       if (d.status !== 'planning' && (ran || d.status === 'approved')) buttons += btn('end', 'End drill', 'sec', off);
     }
     buttons += btn('x-plan', 'Export plan');
-    if (!dry) buttons += btn('x-report', 'Export report');
+    if (!dry) buttons += btn('x-report', 'Export report') + btn('rebuild', 'Rebuild report', 'sec', off || !!running);
+    if (sim) buttons += btn('x-report', 'Export simulated report', 'act');
 
-    let html = `<div class="box"><h3 style="margin-top:0">Drill ${dry ? 'preview' : esc(d.id)} — ${esc(status)}</h3>
+    let html = `<div class="box"><h3 style="margin-top:0">Drill ${sim ? 'simulation' : dry ? 'preview' : esc(d.id)} — ${esc(status)}</h3>
       <div class="muted">Teams: ${esc((d.config.team_names || []).join(', '))} · Names: <code>${esc(d.config.name_template)}</code> · Run label: ${esc(d.config.run_label || '—')} · From: ${esc(d.config.from_email || '—')}</div>
       <div class="muted">Phases: ${d.config.phase_count ? `exactly ${d.config.phase_count}, spread evenly` : 'as few as possible'} · up to ${d.config.phase_size || st.phase_size} policies per phase</div>
       ${d.config.imported_from ? `<div class="muted">Imported from ${esc(d.config.imported_from)}: only the escalation policies in that file are drilled.</div>` : ''}
@@ -141,7 +143,9 @@
       ${d.end_note ? `<div>${esc(d.end_note)}</div>` : ''}${d.error ? `<div class="err">Problem: ${esc(d.error)}</div>` : ''}
       ${busy ? '<div class="muted">Working…</div>' : ''}<p class="btns">${buttons}</p></div>`;
     if (running) html += runningHTML(d, running);
-    if (!dry) html += reportHTML(d);
+    if (sim) html += '<div class="box err"><b>SIMULATED.</b> The responses below are invented to show what the report looks like. Nobody was paged.</div>';
+    if (!dry || sim) html += reportHTML(d);
+    if (sim) html += simHTML(d);
     html += overlapHTML(d, live && d.status === 'awaiting approval' && !off);
     html += planHTML(d);
     return html;
@@ -206,23 +210,31 @@
     const phaseList = table(['Phase', 'Planned', 'Status', 'EPs', 'Incidents', 'Started', 'Ended'], (d.phases || []).map(p => [p.number, esc(planned(p) || '—'), esc(p.status), p.ep_ids.length, (p.items || []).filter(i => i.incident_id).length, esc(when(p.started_at)), esc(when(p.ended_at))]), 'No phases');
     if (!r) return `<div class="box">${phaseList}</div>`;
     const o = r.overall;
-    const grade = v => v == null ? 'na' : v < r.red_below ? 'red' : v < r.amber_below ? 'amber' : 'green';
-    const card = (cls, name, value, detail) => `<div class="card static ${cls}"><div class="n">${esc(name)}</div><div class="p">${esc(value)}</div><div class="d">${esc(detail)}</div></div>`;
-    const chip = v => `<span class="chip ${grade(v)}">${esc(pct(v))}</span>`;
+    const card = m => `<div class="card static ${m.status === 'na' ? 'na' : m.status}"><div class="n">${esc(m.name)}</div><div class="p">${esc(m.value)}</div><div class="d">Target ${esc(m.target)}<br>${esc(m.detail)}</div></div>`;
+    const chip = (t, key, text) => `<span class="chip ${t.status[key]}">${esc(text)}</span>`;
     const count = n => `<span class="chip ${n ? 'red' : 'green'}">${n}</span>`;
-    return `<div class="muted">Report saved ${esc(when(r.generated_at))} · metrics cover reviewed phases · Red < ${r.red_below}%, Amber < ${r.amber_below}%</div>
-      <div class="cards">${card(grade(o.pct_acked), 'Incidents acknowledged', pct(o.pct_acked), `${o.acknowledged} of ${o.reviewed} reviewed incidents`)}
-      ${card(grade(o.pct_resolved), 'Resolved by responders', pct(o.pct_resolved), `${o.resolved} of ${o.reviewed} reviewed incidents`)}
-      ${card('', 'MTTA', mins(o.mtta_seconds), 'acknowledged incidents only')}
-      ${card('', 'Responders notified', o.responders, `${o.ackers} acknowledged at least one`)}
-      ${card(o.failed_eps ? 'red' : 'green', 'Failed EPs', o.failed_eps, `${r.eps_run} EPs run in ${r.phases_run} phases`)}
-      ${card(r.cleanup_failures ? 'red' : 'green', 'Cleanup failures', r.cleanup_failures, `${o.incidents} incidents created`)}</div>
-      <div class="box"><p class="muted" style="margin-top:0">Notifications ${r.notifications} (${Object.entries(r.by_type).map(([k, v]) => `${esc(k)} ${v}`).join(', ')})</p>
-      <h4>Teams</h4>${table(['Team', 'Incidents', 'MTTA', 'Responders notified', 'Acknowledgers', '% acknowledged', '% resolved', 'Failed EPs', 'Failure reasons'],
-        r.teams.map(t => [esc(t.team), t.incidents, esc(mins(t.mtta_seconds)), t.responders, t.ackers, chip(t.pct_acked), chip(t.pct_resolved), count(t.failed_eps), t.fail_reasons.map(esc).join('<br>')]))}
+    const result = { green: 'Met', red: 'Missed', amber: 'Review', na: 'n/a', '': '' };
+    return `<div class="muted">Report saved ${esc(when(r.generated_at))} · metrics cover reviewed phases</div>
+      <div class="cards">${(r.success || []).map(card).join('')}</div>
+      <div class="box"><h3 style="margin-top:0">Diagnostic metrics</h3>${table(['Metric', 'Value', 'Target', 'Result', 'Detail'],
+        (r.diagnostics || []).map(m => [esc(m.name), esc(m.value), esc(m.target), m.status ? `<span class="chip ${m.status}">${result[m.status]}</span>` : '', esc(m.detail)]))}
+      <h4>Notification channels</h4>${table(['Channel', 'Sent', 'Failed', 'Failure statuses', 'Responders reached', 'First acknowledgements'],
+        (r.channels || []).map(c => [esc(c.channel), c.sent, c.failed ? `<span class="chip red">${c.failed}</span>` : 0, esc(c.failure_statuses), c.reached, c.acks]))}</div>
+      <div class="box"><h4 style="margin-top:0">Teams</h4>${table(['Team', 'Coverage', 'Acknowledged', 'MTTA', 'Within 5 min', 'Unanswered', 'Escalation effectiveness', 'Failed EPs', 'Failure reasons'],
+        r.teams.map(t => [esc(t.team), chip(t, 'coverage', pct(t.coverage)), chip(t, 'acked', pct(t.pct_acked)), chip(t, 'mtta', mins(t.mtta_seconds)), chip(t, 'timely', pct(t.pct_timely)),
+          chip(t, 'unanswered', pct(t.pct_unanswered)), chip(t, 'effective', pct(t.pct_effective)), count(t.failed_eps), t.fail_reasons.map(esc).join('<br>')]))}
+      <p class="muted">${o.incidents} incidents created · ${o.responders} responders notified · ${o.ackers} acknowledged at least one · ${r.eps_run} EPs run in ${r.phases_run} phases · ${r.cleanup_failures} cleanup failures</p>
       <h4>Phases</h4>${phaseList}
       <h4>Failures</h4>${table(['Kind', 'Phase', 'Team', 'Escalation policy', 'Service ID', 'Service', 'Error'],
         r.failures.map(f => [esc(f.kind), f.phase || 'plan', esc(f.team), esc(f.ep), esc(f.service_id), esc(f.service_name), `<span class="err">${esc(f.error)}</span>`]))}</div>`;
+  }
+
+  // how the invented results compare with what the report calculated
+  function simHTML(d) {
+    return `<div class="box"><h3 style="margin-top:0">Simulation check</h3>
+      <p class="muted">Expected values are worked out from the script, separately from the report's calculations.</p>
+      ${table(['Metric', 'Expected from script', 'Reported', 'Match'], d.simulation.checks.map(c => [esc(c.metric), esc(c.expected), esc(c.reported), `<span class="chip ${c.match ? 'green' : 'red'}">${c.match ? 'Yes' : 'NO'}</span>`]))}
+      <h4>Script</h4>${table(['Team', 'Escalation policy', 'Scenario', 'Expected result'], d.simulation.script.map(x => [esc(x.team), esc(x.ep), esc(x.scenario), esc(x.expected)]))}</div>`;
   }
 
   function planHTML(d) {
@@ -284,7 +296,8 @@
     },
     'close-dry'() { dry = false; shown = ''; refresh(); },
     'x-plan'(d) { location.href = `/api/drill/plan.xlsx?id=${encodeURIComponent(d.id)}${dry ? '&dry=1' : ''}`; },
-    'x-report'(d) { location.href = `/api/drill/report.xlsx?id=${encodeURIComponent(d.id)}`; },
+    'x-report'(d) { location.href = `/api/drill/report.xlsx?id=${encodeURIComponent(d.id)}${dry ? '&dry=1' : ''}`; },
+    rebuild(d) { call('rebuild', { id: d.id }); },
   };
 
   $('d-view').addEventListener('click', e => { const a = e.target.dataset.act; if (a && st.drill) actions[a](st.drill, (e.target.dataset.ids || '').split(',').filter(Boolean)); });
@@ -298,36 +311,44 @@
   const checkAll = on => { document.querySelectorAll('#d-teams input').forEach(i => i.checked = on); preview(); };
   $('d-all').onclick = () => checkAll(true);
   $('d-none').onclick = () => checkAll(false);
-  $('d-generate').onclick = async () => {
+  const generate = async simulate => {
     for (const id of ['d-count', 'd-size']) {
       const v = $(id).value.trim();
       if (v && !/^[1-9][0-9]*$/.test(v)) { fail(`${id === 'd-count' ? 'Number of phases' : 'Policies per phase'} must be a whole number above 0, or blank.`); return; }
     }
-    const isDry = $('d-dry').checked;
-    $('d-generate').disabled = true; $('d-generate').textContent = 'Generating plan…';
-    const ok = await call('plan', { team_ids: picked().map(i => i.value), name_template: $('d-template').value, run_label: $('d-label').value, from_email: $('d-from').value, dry_run: isDry, schedule: schedule(), phase_count: +$('d-count').value.trim() || 0, phase_size: +$('d-size').value.trim() || 0 });
-    $('d-generate').disabled = false; $('d-generate').textContent = 'Generate plan';
+    const isDry = simulate || $('d-dry').checked;
+    const button = $(simulate ? 'd-mock' : 'd-generate'), label = button.textContent;
+    button.disabled = true; button.textContent = simulate ? 'Running mock drill…' : 'Generating plan…';
+    const ok = await call('plan', { team_ids: picked().map(i => i.value), name_template: $('d-template').value, run_label: $('d-label').value, from_email: $('d-from').value, dry_run: isDry, simulate, schedule: schedule(), phase_count: +$('d-count').value.trim() || 0, phase_size: +$('d-size').value.trim() || 0 });
+    button.disabled = false; button.textContent = label;
     if (ok) { dry = isDry; viewId = ''; shown = ''; refresh(); }
   };
+  $('d-generate').onclick = () => generate(false);
+  $('d-mock').onclick = () => generate(true);
 
-  $('d-import').onclick = () => $('d-file').click();
+  let mockImport = false;
+  $('d-import').onclick = () => { mockImport = false; $('d-file').click(); };
+  $('d-import-mock').onclick = () => { mockImport = true; $('d-file').click(); };
   $('d-file').onchange = async () => {
     const file = $('d-file').files[0];
     if (!file) return;
     const body = new FormData();
     body.append('file', file);
     body.append('from_email', $('d-from').value);
+    const mock = mockImport;
+    if (mock) body.append('simulate', '1');
+    const button = $(mock ? 'd-import-mock' : 'd-import'), label = button.textContent;
     $('d-file').value = ''; // so the same file can be chosen again
-    $('d-import').disabled = true; $('d-import').textContent = 'Importing…'; fail('');
+    button.disabled = true; button.textContent = mock ? 'Running mock drill…' : 'Importing…'; fail('');
     try {
       const r = await fetch('/api/drill/import', { method: 'POST', headers: { 'X-Requested-With': H['X-Requested-With'] }, body });
       const d = await r.json();
       if (!r.ok) fail(d.error || 'failed (' + r.status + ')');
-      else { dry = false; viewId = ''; shown = ''; }
+      else { dry = mock; viewId = ''; shown = ''; }
     } catch (e) {
       fail('Could not reach the program (is it still running?)');
     }
-    $('d-import').disabled = false; $('d-import').textContent = 'Import plan file';
+    button.disabled = false; button.textContent = label;
     await refresh();
   };
 

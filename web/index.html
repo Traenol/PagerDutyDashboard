@@ -110,10 +110,11 @@
       <div class="muted">Each phase takes a 2-hour slot and must be started by hand within 30 minutes of its planned time.</div>
     </div>
     <label class="check"><input type="checkbox" id="d-dry" checked> Dry run (show the plan only; no changes in PagerDuty)</label>
-    <p><button class="act" id="d-generate">Generate plan</button></p>
+    <p><button class="act" id="d-generate">Generate plan</button> <button type="button" class="sec" id="d-mock">Run mock drill (simulated)</button></p>
+    <div class="muted">A mock drill takes the escalation policies of the teams ticked above and invents the responses, to show a complete report. It only reads from PagerDuty: nobody is paged, nothing is saved, and people are shown as placeholders.</div>
     <h4>Or run a plan you exported earlier</h4>
     <div class="muted">Choose a file made with <b>Export plan</b>, for example from a dry run. Only the escalation policies in it are drilled, in the same phases and times, so teams added since are left out. It uses the PagerDuty user email above; nothing else on this form. You still review and approve it before anything is paged.</div>
-    <p><button type="button" class="sec" id="d-import">Import plan file</button><input type="file" id="d-file" accept=".xlsx" class="hide"></p>
+    <p><button type="button" class="sec" id="d-import">Import plan file</button> <button type="button" class="sec" id="d-import-mock">Run mock drill from a plan file</button><input type="file" id="d-file" accept=".xlsx" class="hide"></p>
   </div>
   <div id="d-view"></div>
   <dialog id="d-dialog"></dialog>

@@ -248,7 +248,9 @@ type EscalationPolicy struct {
 	Teams   []Ref  `json:"teams"`
 	Rules   []struct {
 		Targets []Ref `json:"targets"`
+		Delay   int   `json:"escalation_delay_in_minutes"`
 	} `json:"escalation_rules"`
+	NumLoops int `json:"num_loops"`
 }
 
 type Oncall struct {

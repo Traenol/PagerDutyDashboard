@@ -224,23 +224,28 @@ func parsePlanXLSX(r io.Reader, zone *time.Location) (*importedPlan, error) {
 }
 
 // ImportPlan makes a drill from an exported plan. It only reads from
-// PagerDuty. The drill still has to be approved, and each phase started.
-func (e *Engine) ImportPlan(ctx context.Context, file io.Reader, fromEmail string) (err error) {
+// PagerDuty. The drill still has to be approved, and each phase started. With
+// mock, nothing is saved: the plan gets invented responses and a full report.
+func (e *Engine) ImportPlan(ctx context.Context, file io.Reader, fromEmail string, mock bool) (err error) {
 	if !e.op.TryLock() {
 		return errBusy
 	}
 	defer e.op.Unlock()
 	var d *Drill
+	action := "drill import"
+	if mock {
+		action = "mock drill import"
+	}
 	defer func() {
 		if err != nil {
-			e.audit(d, 0, e.actor, "drill import", "", err, "")
+			e.audit(d, 0, e.actor, action, "", err, "")
 		}
 	}()
-	if e.active() != nil {
+	if !mock && e.active() != nil {
 		return errors.New("a drill is already active: end or discard it first")
 	}
 	fromEmail = strings.TrimSpace(fromEmail)
-	if fromEmail == "" {
+	if fromEmail == "" && !mock {
 		return errors.New("enter the PagerDuty user email to create and resolve incidents as")
 	}
 	zone := time.Local
@@ -257,8 +262,10 @@ func (e *Engine) ImportPlan(ctx context.Context, file io.Reader, fromEmail strin
 	if err != nil {
 		return err
 	}
-	if err := checkUser(ctx, c, fromEmail); err != nil {
-		return err
+	if !mock {
+		if err := checkUser(ctx, c, fromEmail); err != nil {
+			return err
+		}
 	}
 
 	now := e.now()
@@ -395,6 +402,7 @@ func (e *Engine) ImportPlan(ctx context.Context, file io.Reader, fromEmail strin
 		}
 		ep.Users, ep.Primary = usersBetween(spans[ep.EPID], since, until)
 		ep.Members = members[ep.EPID]
+		ep.Path = pathOf(current[ep.EPID])
 		var added []string
 		for _, u := range ep.Users {
 			if !listed[ep.EPID][u.Name] {
@@ -428,10 +436,15 @@ func (e *Engine) ImportPlan(ctx context.Context, file io.Reader, fromEmail strin
 	}
 	d.Plan.Overlaps = findOverlaps(d)
 	d.Report = buildReport(d, now)
-	if err := e.update(d, func() { e.drills = append(e.drills, d) }); err != nil {
+	if mock {
+		e.mu.Lock()
+		simulate(d, now)
+		e.dryRun = d
+		e.mu.Unlock()
+	} else if err := e.update(d, func() { e.drills = append(e.drills, d) }); err != nil {
 		return err
 	}
-	e.audit(d, 0, e.actor, "drill import", strings.Join(cfg.TeamNames, ", "), nil,
+	e.audit(d, 0, e.actor, action, strings.Join(cfg.TeamNames, ", "), nil,
 		fmt.Sprintf("from %s: %d escalation policies, %d phases", cfg.ImportedFrom, len(found), len(d.Phases)))
 	return nil
 }

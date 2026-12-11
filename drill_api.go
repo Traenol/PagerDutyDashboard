@@ -144,7 +144,10 @@ func (e *Engine) register(mux *http.ServeMux) {
 			return
 		}
 		defer f.Close()
-		reply(w, ok, e.ImportPlan(r.Context(), f, r.FormValue("from_email")))
+		reply(w, ok, e.ImportPlan(r.Context(), f, r.FormValue("from_email"), r.FormValue("simulate") == "1"))
+	})
+	post("rebuild", func(w http.ResponseWriter, r *http.Request, b drillBody) {
+		reply(w, ok, e.Rebuild(r.Context(), b.ID))
 	})
 	post("approve", func(w http.ResponseWriter, r *http.Request, b drillBody) {
 		reply(w, ok, e.Approve(b.Seed, b.Confirm))
@@ -173,8 +176,18 @@ func (e *Engine) register(mux *http.ServeMux) {
 		sendXLSX(w, "drill-plan", b, err)
 	})
 	mux.HandleFunc("/api/drill/report.xlsx", func(w http.ResponseWriter, r *http.Request) {
-		b, err := e.export(r.URL.Query().Get("id"), false, ReportWorkbook)
-		sendXLSX(w, "drill-report", b, err)
+		dry := r.URL.Query().Get("dry") == "1"
+		name := "drill-report"
+		if dry {
+			name = "drill-report-SIMULATED"
+		}
+		b, err := e.export(r.URL.Query().Get("id"), dry, func(d *Drill) ([]byte, error) {
+			if dry && d.Simulation == nil {
+				return nil, fmt.Errorf("a dry run has no report: run a mock drill")
+			}
+			return ReportWorkbook(d)
+		})
+		sendXLSX(w, name, b, err)
 	})
 	mux.HandleFunc("/api/audit", func(w http.ResponseWriter, r *http.Request) {
 		a, err := e.store.AuditEntries()
@@ -192,6 +205,7 @@ func (e *Engine) register(mux *http.ServeMux) {
 
 type drillBody struct {
 	PlanRequest
+	ID      string   `json:"id"`
 	Seed    uint64   `json:"seed,string"`
 	Confirm bool     `json:"confirm"`
 	Mode    string   `json:"mode"`

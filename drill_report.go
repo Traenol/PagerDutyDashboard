@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -24,6 +25,22 @@ type Stats struct {
 	Ackers          int      `json:"ackers"`       // distinct users who acknowledged
 	FailedEPs       int      `json:"failed_eps"`   // plan, run-time and creation failures
 	FailureReasons  []string `json:"fail_reasons"` // "EP: reason"
+
+	InScope       int               `json:"in_scope"` // escalation policies in the plan
+	Tested        int               `json:"tested"`   // of those, with a test incident
+	Coverage      *float64          `json:"coverage"`
+	Timely        int               `json:"timely"` // acknowledged within 5 minutes
+	PctTimely     *float64          `json:"pct_timely"`
+	PathKnown     int               `json:"path_known"` // reviewed, with escalation rules
+	Unanswered    int               `json:"unanswered"` // nobody answered and the path ran out
+	Unfinished    int               `json:"unfinished"` // nobody answered yet, still escalating
+	PctUnanswered *float64          `json:"pct_unanswered"`
+	Levels        [levelBuckets]int `json:"levels"` // acknowledgements by escalation level
+	Methods       map[string]int    `json:"methods"`
+	Escalated     int               `json:"escalated"` // escalated before anyone acknowledged
+	Alternate     int               `json:"alternate"` // of those, reached somebody else
+	PctEffective  *float64          `json:"pct_effective"`
+	Status        map[string]string `json:"status"` // target result by metric
 }
 
 type PhaseRow struct {
@@ -61,6 +78,10 @@ type IncidentRow struct {
 	Acks        []string   `json:"acks"`          // "name at time"
 	Escalations int        `json:"escalations"`
 	ResolvedBy  string     `json:"resolved_by"`
+	Outcome     string     `json:"outcome"`
+	Level       int        `json:"level"` // level at acknowledgement; 0 if never
+	Method      string     `json:"method"`
+	Failed      []string   `json:"failed"` // "name (type: status)"
 }
 
 type DrillReport struct {
@@ -77,6 +98,9 @@ type DrillReport struct {
 	Phases          []PhaseRow     `json:"phases"`
 	Failures        []FailureRow   `json:"failures"`
 	Incidents       []IncidentRow  `json:"incidents"`
+	Success         []MetricRow    `json:"success"`
+	Diagnostics     []MetricRow    `json:"diagnostics"`
+	Channels        []ChannelRow   `json:"channels"`
 }
 
 type logEntry struct {
@@ -87,7 +111,8 @@ type logEntry struct {
 	Channel   struct {
 		Type         string `json:"type"`
 		Notification struct {
-			Type string `json:"type"`
+			Type   string `json:"type"`
+			Status string `json:"status"`
 		} `json:"notification"`
 	} `json:"channel"`
 }
@@ -109,7 +134,7 @@ type tally struct {
 }
 
 func newTally(name string) *tally {
-	return &tally{Stats: Stats{Team: name, FailureReasons: []string{}}, responders: map[string]bool{}, ackers: map[string]bool{}}
+	return &tally{Stats: Stats{Team: name, FailureReasons: []string{}, Methods: map[string]int{}}, responders: map[string]bool{}, ackers: map[string]bool{}}
 }
 
 func (t *tally) finish() Stats {
@@ -124,6 +149,7 @@ func (t *tally) finish() Stats {
 		r := pct1(float64(s.Resolved), float64(s.Reviewed))
 		s.PctAcknowledged, s.PctResolved = &a, &r
 	}
+	s.grade()
 	sort.Strings(s.FailureReasons)
 	return s
 }
@@ -166,7 +192,15 @@ func buildReport(d *Drill, now time.Time) *DrillReport {
 		}
 		r.Failures = append(r.Failures, FailureRow{Kind: "failed EP", Phase: phase, Team: teamName, EP: ep, Error: reason})
 	}
+	channels := map[string]*ChannelRow{}
+	reached := map[string]map[string]bool{}
+	failStatus := map[string]map[string]int{}
+	for _, t := range notifyTypes {
+		channels[t], reached[t], failStatus[t] = &ChannelRow{Channel: t}, map[string]bool{}, map[string]int{}
+	}
 	for _, ep := range d.Plan.EPs {
+		all.InScope++
+		team(ep.TeamID, ep.TeamName).InScope++
 		if ep.FailReason != "" {
 			failedEP(ep.TeamID, ep.TeamName, 0, ep.Name, ep.FailReason)
 		}
@@ -201,9 +235,10 @@ func buildReport(d *Drill, now time.Time) *DrillReport {
 			counted := []*tally{all, team(it.TeamID, it.TeamName)}
 			for _, t := range counted {
 				t.Incidents++
+				t.Tested++
 			}
 			ir := IncidentRow{Phase: p.Number, Team: it.TeamName, EP: it.EPName, Service: it.ServiceName, IncidentID: it.IncidentID, URL: it.IncidentURL,
-				CreatedAt: it.FiredAt, Notified: []string{}, Acks: []string{}}
+				CreatedAt: it.FiredAt, Notified: []string{}, Acks: []string{}, Failed: []string{}}
 			if it.Gathered == nil {
 				ir.Status = "not gathered"
 				r.Incidents = append(r.Incidents, ir)
@@ -224,7 +259,10 @@ func buildReport(d *Drill, now time.Time) *DrillReport {
 			}
 			notified := map[string]map[string]bool{}
 			names := map[string]string{}
-			var firstAck time.Time
+			var firstAck, firstEsc time.Time
+			escalations := 0 // before the first acknowledgement
+			method := ""
+			before, after := map[string]bool{}, map[string]bool{} // notified before and after the first escalation
 			resolvedBy := ""
 			var logs []logEntry
 			for _, raw := range it.Gathered.LogEntries {
@@ -246,6 +284,27 @@ func buildReport(d *Drill, now time.Time) *DrillReport {
 					r.Notifications++
 					r.ByType[k]++
 					ir.Notices++
+					status := le.Channel.Notification.Status
+					failed := notifyFailed(status)
+					channels[k].Sent++
+					if failed {
+						channels[k].Failed++
+						failStatus[k][status]++
+						if le.User != nil {
+							ir.Failed = append(ir.Failed, le.User.Summary+" ("+k+": "+status+")")
+						}
+					}
+					if le.User != nil {
+						if !failed {
+							reached[k][le.User.ID] = true
+						}
+						switch {
+						case firstEsc.IsZero() || le.CreatedAt.Before(firstEsc):
+							before[le.User.ID] = true
+						case !failed:
+							after[le.User.ID] = true
+						}
+					}
 					if le.User != nil {
 						if notified[le.User.ID] == nil {
 							notified[le.User.ID] = map[string]bool{}
@@ -262,6 +321,7 @@ func buildReport(d *Drill, now time.Time) *DrillReport {
 					}
 					if firstAck.IsZero() {
 						firstAck = le.CreatedAt
+						method = ackMethod(le.Channel.Type)
 					}
 					ir.Acks = append(ir.Acks, le.Agent.Summary+" at "+le.CreatedAt.Format(time.RFC3339))
 					for _, t := range counted {
@@ -269,6 +329,12 @@ func buildReport(d *Drill, now time.Time) *DrillReport {
 					}
 				case "escalate_log_entry":
 					ir.Escalations++
+					if firstAck.IsZero() {
+						escalations++
+						if firstEsc.IsZero() {
+							firstEsc = le.CreatedAt
+						}
+					}
 				case "resolve_log_entry":
 					if byUser(le.Agent) {
 						resolvedBy = le.Agent.Summary
@@ -282,8 +348,60 @@ func buildReport(d *Drill, now time.Time) *DrillReport {
 				v := max(0, firstAck.Sub(created).Seconds())
 				ir.MTTASeconds = &v
 			}
+			var path *EPPath
+			if ep := d.planEP(it.EPID); ep != nil {
+				path = ep.Path
+			}
+			// answered: acknowledged, or resolved by a responder
+			answered := ir.MTTASeconds != nil || resolvedBy != ""
+			exhausted := path.total() > 0 && it.Gathered.At.Sub(created) >= path.total()
+			switch {
+			case ir.MTTASeconds != nil:
+				ir.Outcome, ir.Level, ir.Method = "acknowledged", path.level(escalations), method
+			case resolvedBy != "":
+				ir.Outcome = "resolved without acknowledgement"
+			case exhausted:
+				ir.Outcome = "unanswered"
+			case path.total() > 0:
+				ir.Outcome = "still escalating at review"
+			default:
+				ir.Outcome = "not acknowledged"
+			}
+			alternate := false
+			for id := range after {
+				alternate = alternate || !before[id]
+			}
+			if ir.Method != "" {
+				// a mobile app acknowledgement answers a push; web has no channel of its own
+				k := map[string]string{"phone": "phone", "sms": "sms", "mobile app": "push"}[ir.Method]
+				if c := channels[k]; c != nil {
+					c.Acks++
+				}
+			}
 			for _, t := range counted {
 				t.Reviewed++
+				if path.total() > 0 {
+					t.PathKnown++
+					switch {
+					case !answered && exhausted:
+						t.Unanswered++
+					case !answered:
+						t.Unfinished++
+					}
+				}
+				if ir.MTTASeconds != nil {
+					if *ir.MTTASeconds <= timelyWindow.Seconds() {
+						t.Timely++
+					}
+					t.Levels[min(ir.Level, levelBuckets)-1]++
+					t.Methods[ir.Method]++
+				}
+				if escalations > 0 {
+					t.Escalated++
+					if alternate {
+						t.Alternate++
+					}
+				}
 				if ir.MTTASeconds != nil {
 					t.Acknowledged++
 					t.mttaSum += *ir.MTTASeconds
@@ -307,5 +425,24 @@ func buildReport(d *Drill, now time.Time) *DrillReport {
 		r.Teams = append(r.Teams, t.finish())
 	}
 	sort.Slice(r.Teams, func(i, j int) bool { return r.Teams[i].Team < r.Teams[j].Team })
+	r.Channels = []ChannelRow{}
+	for _, t := range notifyTypes {
+		c := *channels[t]
+		c.Reached = len(reached[t])
+		var why []string
+		for _, s := range sortedKeys(failStatus[t]) {
+			why = append(why, fmt.Sprintf("%s %d", s, failStatus[t][s]))
+		}
+		c.Failures = strings.Join(why, ", ")
+		r.Channels = append(r.Channels, c)
+	}
+	left := 0
+	for _, p := range d.Phases {
+		if p.Status == PhasePending {
+			left++
+		}
+	}
+	r.Success = successRows(r.Overall, left)
+	r.Diagnostics = diagnosticRows(r.Overall, r.Channels)
 	return r
 }
