@@ -140,7 +140,7 @@ func TestImportKeepsRunDaysAndLatestWins(t *testing.T) {
 		t.Fatalf("%+v", d)
 	}
 	b := BuildBurndown(h.Season("11-23-2026", "01-15-2027"))
-	if strings.Join(b.Sources, ",") != "manual,run,run," {
+	if strings.Join(strings.Fields(strings.Join(b.Sources, " ")), ",") != "manual,run,run" { // days without data are blank
 		t.Fatal(b.Sources)
 	}
 }

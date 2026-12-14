@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"sort"
 	"sync"
@@ -165,12 +166,20 @@ type BurnSeries struct {
 	Remaining []*float64 `json:"remaining"`
 	Total     []*float64 `json:"total"`
 	Ideal     []*float64 `json:"ideal,omitempty"`
+	// Projected continues the recent trend from the latest saved day.
+	Projected []*float64 `json:"projected,omitempty"`
+	// Outlook says whether that trend meets the deadline: green (done or on
+	// track), amber (late, but within the season), red, or na.
+	Outlook     string `json:"outlook"`
+	OutlookText string `json:"outlook_text"`
 }
 
 type Burndown struct {
 	SeasonStart string       `json:"season_start"`
 	TargetDate  string       `json:"target_date"`
 	Deadline    string       `json:"deadline"` // YYYY-MM-DD: the ideal line reaches zero here
+	End         string       `json:"end"`      // YYYY-MM-DD: the target date
+	Latest      string       `json:"latest"`   // last saved day
 	Dates       []string     `json:"dates"`    // YYYY-MM-DD
 	Sources     []string     `json:"sources"`  // per date: run, report, manual, or "" (no data)
 	HasIdeal    bool         `json:"has_ideal"`
@@ -180,35 +189,71 @@ type Burndown struct {
 
 func fptr(v float64) *float64 { return &v }
 
-// BuildBurndown turns a season's snapshots into chart series. The ideal line
-// runs from the first day's remaining work to zero on the season start, and is
-// only drawn when history begins before the season start.
+// trendDays is how far back the projection looks.
+const trendDays = 21
+
+func dayAt(v string) time.Time {
+	t, _ := time.Parse(dayLayout, v)
+	return t
+}
+
+// BuildBurndown turns a season's snapshots into chart series over the whole
+// season: one date per calendar day from the season start (or the first saved
+// day, if earlier) to the target date. The ideal line runs from the first day's
+// remaining work to zero on the deadline: the season start, or the target date
+// when history only begins after the season start.
 func BuildBurndown(s SeasonHistory) *Burndown {
 	b := &Burndown{SeasonStart: s.SeasonStart, TargetDate: s.TargetDate, Dates: []string{}, Sources: []string{}, Metrics: []BurnSeries{}}
-	deadline, err := time.Parse("01-02-2006", s.SeasonStart)
-	if err == nil {
-		b.Deadline = deadline.Format(dayLayout)
-	}
+	start, startErr := time.Parse("01-02-2006", s.SeasonStart)
+	end, endErr := time.Parse("01-02-2006", s.TargetDate)
 	if len(s.Days) == 0 {
+		if startErr == nil {
+			b.Deadline = start.Format(dayLayout)
+		}
 		b.Note = "No history saved for this season yet: each run of the review saves the day's results."
 		return b
 	}
-	for _, d := range s.Days {
-		src := d.Source
-		if d.fromRun() {
-			src = sourceRun
+	first, latest := s.Days[0].Date, s.Days[len(s.Days)-1].Date
+	from, to := dayAt(first), dayAt(latest)
+	if startErr == nil && start.Before(from) {
+		from = start
+	}
+	if endErr == nil {
+		b.End = end.Format(dayLayout)
+		if end.After(to) {
+			to = end
 		}
-		b.Dates, b.Sources = append(b.Dates, d.Date), append(b.Sources, src)
 	}
-	first := s.Days[0].Date
-	b.HasIdeal = b.Deadline != "" && first < b.Deadline
-	if b.HasIdeal && s.Days[len(s.Days)-1].Date < b.Deadline {
-		b.Dates, b.Sources = append(b.Dates, b.Deadline), append(b.Sources, "") // the ideal line ends here
+	b.Latest = latest
+	saved := map[string]string{}
+	for _, d := range s.Days {
+		saved[d.Date] = d.Source
+		if d.fromRun() {
+			saved[d.Date] = sourceRun
+		}
 	}
-	if !b.HasIdeal && b.Deadline != "" {
-		b.Note = fmt.Sprintf("History starts on %s, on or after the season start (%s), so there is no ideal line: only the actual trend is shown.",
-			usDate(first), s.SeasonStart)
+	idx := map[string]int{}
+	for t := from; !t.After(to) && len(b.Dates) < 1100; t = t.AddDate(0, 0, 1) {
+		d := t.Format(dayLayout)
+		idx[d] = len(b.Dates)
+		b.Dates, b.Sources = append(b.Dates, d), append(b.Sources, saved[d])
 	}
+
+	var deadline time.Time
+	switch {
+	case startErr == nil && first < start.Format(dayLayout):
+		deadline = start
+	case endErr == nil && first < end.Format(dayLayout):
+		deadline = end
+		if startErr == nil {
+			b.Note = fmt.Sprintf("History starts on %s, on or after the season start (%s), so the goal shown is the target date, %s.",
+				usDate(first), s.SeasonStart, s.TargetDate)
+		}
+	}
+	if !deadline.IsZero() {
+		b.Deadline, b.HasIdeal = deadline.Format(dayLayout), true
+	}
+
 	// metrics in the order of the latest day, then any older ones
 	var order []HistoryMetric
 	seen := map[string]bool{}
@@ -220,41 +265,122 @@ func BuildBurndown(s SeasonHistory) *Burndown {
 			}
 		}
 	}
-	idx := map[string]int{}
-	for i, d := range b.Dates {
-		idx[d] = i
-	}
-	t0, _ := time.Parse(dayLayout, first)
-	span := deadline.Sub(t0).Hours() / 24
 	for _, om := range order {
 		bs := BurnSeries{Key: om.Key, Name: om.Name, Unit: om.Unit,
 			Remaining: make([]*float64, len(b.Dates)), Total: make([]*float64, len(b.Dates))}
-		var start *float64
+		var points []burnPoint
 		for _, d := range s.Days {
 			for _, m := range d.Metrics {
-				if m.Key == om.Key {
-					bs.Remaining[idx[d.Date]], bs.Total[idx[d.Date]] = fptr(m.Remaining), fptr(m.Total)
-					if start == nil {
-						start = fptr(m.Remaining)
-					}
+				i, ok := idx[d.Date]
+				if m.Key == om.Key && ok {
+					bs.Remaining[i], bs.Total[i] = fptr(m.Remaining), fptr(m.Total)
+					points = append(points, burnPoint{dayAt(d.Date), m.Remaining})
 				}
 			}
 		}
-		if b.HasIdeal && start != nil {
+		if b.HasIdeal && len(points) > 0 {
 			bs.Ideal = make([]*float64, len(b.Dates))
+			first := points[0]
+			whole := deadline.Sub(first.at).Hours()
 			for i, d := range b.Dates {
-				t, _ := time.Parse(dayLayout, d)
-				left := deadline.Sub(t).Hours() / 24
+				t := dayAt(d)
+				if t.Before(first.at) {
+					continue
+				}
 				v := 0.0
-				if left > 0 && span > 0 {
-					v = round1(*start * left / span)
+				if left := deadline.Sub(t).Hours(); left > 0 && whole > 0 {
+					v = round1(first.left * left / whole)
 				}
 				bs.Ideal[i] = fptr(v)
 			}
 		}
+		project(&bs, b, idx, points)
 		b.Metrics = append(b.Metrics, bs)
 	}
 	return b
+}
+
+type burnPoint struct {
+	at   time.Time
+	left float64
+}
+
+// slope is the least-squares change in remaining work per day over the recent
+// points (at least the last two).
+func slope(points []burnPoint) float64 {
+	last := points[len(points)-1].at
+	i := 0
+	for i < len(points)-2 && points[i].at.Before(last.AddDate(0, 0, -trendDays)) {
+		i++
+	}
+	var n, sx, sy, sxx, sxy float64
+	for _, p := range points[i:] {
+		x := p.at.Sub(last).Hours() / 24
+		n, sx, sy, sxx, sxy = n+1, sx+x, sy+p.left, sxx+x*x, sxy+x*p.left
+	}
+	if d := n*sxx - sx*sx; d != 0 {
+		return (n*sxy - sx*sy) / d
+	}
+	return 0
+}
+
+// project adds the trend line and the on-track verdict to bs.
+func project(bs *BurnSeries, b *Burndown, idx map[string]int, points []burnPoint) {
+	if len(points) == 0 {
+		bs.Outlook, bs.OutlookText = "na", "No data."
+		return
+	}
+	last := points[len(points)-1]
+	amount := func(v float64) string { return fmt.Sprintf("%g %s", round1(v), bs.Unit) }
+	if last.left <= 0 {
+		bs.Outlook, bs.OutlookText = "green", "Complete: nothing remaining."
+		return
+	}
+	if len(points) < 2 {
+		bs.Outlook, bs.OutlookText = "na", "Not enough history for a trend: it needs two saved days."
+		return
+	}
+	rate := slope(points)
+	at := func(t time.Time) float64 { return math.Max(0, last.left+rate*t.Sub(last.at).Hours()/24) }
+	if i, ok := idx[last.at.Format(dayLayout)]; ok {
+		bs.Projected = make([]*float64, len(b.Dates))
+		for ; i < len(b.Dates); i++ {
+			v := round1(at(dayAt(b.Dates[i])))
+			bs.Projected[i] = fptr(v)
+			if v == 0 {
+				break
+			}
+		}
+	}
+	deadline, end := dayAt(b.Deadline), dayAt(b.End)
+	var done time.Time // when the trend reaches zero; zero if it never does
+	if rate < -1e-9 {
+		if days := math.Ceil(last.left/-rate - 1e-9); days < 3660 {
+			done = last.at.AddDate(0, 0, int(days))
+		}
+	}
+	finish := func() string { return usDate(done.Format(dayLayout)) }
+	past := b.Deadline == "" || !last.at.Before(deadline)
+	switch {
+	case done.IsZero():
+		bs.Outlook, bs.OutlookText = "red", "Behind: the recent trend is not going down; "+amount(last.left)+" remaining."
+	case !past && !done.After(deadline):
+		bs.Outlook, bs.OutlookText = "green", fmt.Sprintf("On track: projected to finish %s, by the deadline of %s.", finish(), usDate(b.Deadline))
+	case b.End != "" && !done.After(end):
+		bs.Outlook = "amber"
+		if past {
+			bs.OutlookText = fmt.Sprintf("Past the deadline with %s left: projected to finish %s, before the target date.", amount(last.left), finish())
+		} else {
+			bs.OutlookText = fmt.Sprintf("Behind: about %s will remain on %s; projected to finish %s.", amount(at(deadline)), usDate(b.Deadline), finish())
+		}
+	default:
+		bs.Outlook = "red"
+		left := ""
+		if b.End != "" {
+			left = fmt.Sprintf(", with about %s left on the target date", amount(at(end)))
+		}
+		bs.OutlookText = fmt.Sprintf("Behind: not projected to finish this season%s.", left)
+	}
 }
 
 // usDate shows YYYY-MM-DD as MM-DD-YYYY, the format used everywhere else.

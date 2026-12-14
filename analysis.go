@@ -25,8 +25,7 @@ type Metric struct {
 	Num        float64 `json:"num"`
 	Den        float64 `json:"den"`
 	Unit       string  `json:"unit"`
-	Info       bool    `json:"info"` // informational: no percentage or colour
-	PassFail   bool    `json:"pass_fail"`
+	Info       bool    `json:"info"`   // informational: no percentage or colour
 	Status     string  `json:"status"` // red | amber | green | na
 	Note       string  `json:"note"`
 	Tables     []Table `json:"tables"`
@@ -799,7 +798,7 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 		Note:   fmt.Sprintf("Required window %s → %s", fmtT(req.s), fmtT(req.e)),
 		Tables: []Table{sp}, Reviews: reviews, rawNum: covAll, rawDen: reqAll}
 
-	// --- Team readiness (pass/fail overall, composite score per team) ---
+	// --- Team readiness (share of teams fully ready, composite score per team) ---
 	capNames := func(n []string, max int) string {
 		sort.Strings(n)
 		if len(n) > max {
@@ -914,8 +913,8 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 	for _, r := range trows {
 		tt.Rows = append(tt.Rows, r.row)
 	}
-	m6 := Metric{Key: "team", Name: "Team Readiness", PassFail: true,
-		Definition: "Pass only when every team is 100% ready. A team is ready when it has at least 2 responders (managers count) and at least 1 manager, every escalation policy assigned to the team passes the Escalation Redundancy check, and every team member on those policies has a high-urgency SMS/phone/push notification rule (an email-only team always passes this part). Team score = average of the three parts.",
+	m6 := Metric{Key: "team", Name: "Team Readiness",
+		Definition: "Teams that are fully ready ÷ teams in scope. A team is ready when it has at least 2 responders (managers count) and at least 1 manager, every escalation policy assigned to the team passes the Escalation Redundancy check, and every team member on those policies has a high-urgency SMS/phone/push notification rule (an email-only team always passes this part). Team score = average of the three parts.",
 		Num:        float64(len(teams) - len(trows)), Den: float64(len(teams)), Unit: "teams fully ready", Tables: []Table{tt}}
 
 	rep := &Report{
@@ -941,12 +940,6 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 		m.Status = statusOf(s, pctOf(num, den), den)
 		if m.Info {
 			m.Status = "info"
-		}
-		if m.PassFail {
-			m.Status = "fail"
-			if m.Den > 0 && m.Num == m.Den {
-				m.Status = "pass"
-			}
 		}
 		rep.Metrics = append(rep.Metrics, m)
 	}

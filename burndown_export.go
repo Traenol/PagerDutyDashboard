@@ -14,6 +14,9 @@ const (
 	colorRemaining = "305496"
 	colorTotal     = "A5A5A5"
 	colorIdeal     = "ED7D31"
+	colorAhead     = "70AD47" // projected trend: on track
+	colorLate      = "BF8F00"
+	colorBehind    = "C00000"
 )
 
 // addBurndown adds the Burndown sheet (one native line chart per metric) and
@@ -37,7 +40,7 @@ func addBurndown(f *excelize.File, b *Burndown, head, title int) error {
 	_ = f.SetCellStyle(burnSheet, "A1", "A1", title)
 	season := fmt.Sprintf("Season %s to %s. Remaining work per metric, one saved day per run day (a later run on the same day replaces it).", b.SeasonStart, b.TargetDate)
 	if b.HasIdeal {
-		season += fmt.Sprintf(" The ideal line reaches zero on the season start, %s.", usDate(b.Deadline))
+		season += fmt.Sprintf(" The ideal line reaches zero on %s. The projected line follows the trend of the last 3 weeks.", usDate(b.Deadline))
 	}
 	_ = f.SetCellValue(burnSheet, "A2", season)
 	if b.Note != "" {
@@ -60,7 +63,7 @@ func addBurndown(f *excelize.File, b *Burndown, head, title int) error {
 	_ = f.SetCellStyle(burnData, "A2", cell(1, len(b.Dates)+1), dateStyle)
 	last := len(b.Dates) + 1
 	col := 2
-	type cols struct{ rem, tot, ideal int }
+	type cols struct{ rem, tot, ideal, proj int }
 	where := make([]cols, len(b.Metrics))
 	put := func(c int, name string, vals []*float64) {
 		set(burnData, c, 1, name)
@@ -79,6 +82,11 @@ func addBurndown(f *excelize.File, b *Burndown, head, title int) error {
 		if m.Ideal != nil {
 			put(col, m.Name+" ideal", m.Ideal)
 			where[mi].ideal = col
+			col++
+		}
+		if m.Projected != nil {
+			put(col, m.Name+" projected", m.Projected)
+			where[mi].proj = col
 			col++
 		}
 	}
@@ -109,13 +117,33 @@ func addBurndown(f *excelize.File, b *Burndown, head, title int) error {
 			Line:   excelize.ChartLine{Width: width},
 			Marker: excelize.ChartMarker{Symbol: "none"}}
 	}
+	// the verdicts first, so the answer is visible without reading the charts
+	set(burnSheet, 1, 5, "Metric")
+	set(burnSheet, 4, 5, "Outlook")
+	_ = f.SetCellStyle(burnSheet, "A5", "L5", head)
+	outlookFill := map[string]int{}
+	for k, c := range statusFill {
+		outlookFill[k], _ = f.NewStyle(&excelize.Style{Fill: excelize.Fill{Type: "pattern", Color: []string{c}, Pattern: 1}})
+	}
+	for i, m := range b.Metrics {
+		set(burnSheet, 1, 6+i, m.Name)
+		set(burnSheet, 4, 6+i, m.OutlookText)
+		_ = f.SetCellStyle(burnSheet, cell(4, 6+i), cell(12, 6+i), outlookFill[m.Outlook])
+	}
+	chartRow := 7 + len(b.Metrics)
 	zero := 0.0
 	for mi, m := range b.Metrics {
 		series := []excelize.ChartSeries{line(where[mi].rem, colorRemaining, 2.5)}
 		if where[mi].ideal != 0 {
 			series = append(series, line(where[mi].ideal, colorIdeal, 1.5))
 		}
-		anchor := cell(1+(mi%2)*11, 5+(mi/2)*18) // two charts per row
+		if c := where[mi].proj; c != 0 {
+			colour := map[string]string{"green": colorAhead, "amber": colorLate, "red": colorBehind}[m.Outlook]
+			series = append(series, line(c, colour, 2))
+		}
+		// a marker on the saved days, so that a single one still shows
+		series[0].Marker = excelize.ChartMarker{Symbol: "circle", Size: 4}
+		anchor := cell(1+(mi%2)*11, chartRow+(mi/2)*18) // two charts per row
 		// the total (scope) is much larger than what is left: its own right axis
 		total := &excelize.Chart{
 			Type:   excelize.Line,

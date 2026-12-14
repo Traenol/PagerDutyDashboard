@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -15,7 +16,7 @@ import (
 func histReport(day, start, target string, notReady float64) *Report {
 	return &Report{Day: day, SeasonStart: start, TargetDate: target, RedBelow: 60, AmberBelow: 95, Metrics: []Metric{
 		{Key: "notification", Name: "Notification Readiness", Unit: "responders", Num: 100 - notReady, Den: 100},
-		{Key: "team", Name: "Team Readiness", Unit: "teams fully ready", PassFail: true, Num: 37, Den: 40},
+		{Key: "team", Name: "Team Readiness", Unit: "teams fully ready", Num: 37, Den: 40},
 	}}
 }
 
@@ -54,25 +55,65 @@ func TestHistorySameDayOverwritesAndSeasonsStaySeparate(t *testing.T) {
 	}
 }
 
-func TestBurndownIdealLine(t *testing.T) {
+func TestBurndownWholeSeason(t *testing.T) {
 	s := SeasonHistory{SeasonStart: "11-23-2026", TargetDate: "01-15-2027", Days: []Snapshot{
-		{Date: "2026-11-13", Metrics: []HistoryMetric{{Key: "notification", Name: "Notification Readiness", Remaining: 20, Total: 50}}},
-		{Date: "2026-11-18", Metrics: []HistoryMetric{{Key: "notification", Name: "Notification Readiness", Remaining: 12, Total: 55}}},
+		{Date: "2026-11-13", Metrics: []HistoryMetric{{Key: "notification", Name: "Notification Readiness", Unit: "responders", Remaining: 20, Total: 50}}},
+		{Date: "2026-11-18", Metrics: []HistoryMetric{{Key: "notification", Name: "Notification Readiness", Unit: "responders", Remaining: 12, Total: 55}}},
 	}}
 	b := BuildBurndown(s)
-	if !b.HasIdeal || b.Deadline != "2026-11-23" || strings.Join(b.Dates, ",") != "2026-11-13,2026-11-18,2026-11-23" {
-		t.Fatalf("%+v", b)
+	// every day from the first saved one to the target date
+	if !b.HasIdeal || b.Deadline != "2026-11-23" || len(b.Dates) != 64 || b.Dates[0] != "2026-11-13" || b.Dates[63] != "2027-01-15" || b.Latest != "2026-11-18" {
+		t.Fatal(b.Deadline, len(b.Dates), b.Dates[0], b.Dates[len(b.Dates)-1])
 	}
 	m := b.Metrics[0]
-	if *m.Ideal[0] != 20 || *m.Ideal[1] != 10 || *m.Ideal[2] != 0 || m.Remaining[2] != nil || *m.Total[1] != 55 {
-		t.Fatalf("ideal %v %v %v", *m.Ideal[0], *m.Ideal[1], *m.Ideal[2])
+	at := func(v []*float64, date string) string {
+		for i, d := range b.Dates {
+			if d == date && v[i] != nil {
+				return fmt.Sprint(*v[i])
+			}
+		}
+		return "-"
+	}
+	got := []string{at(m.Ideal, "2026-11-13"), at(m.Ideal, "2026-11-18"), at(m.Ideal, "2026-11-23"), at(m.Ideal, "2027-01-15"),
+		at(m.Remaining, "2026-11-19"), at(m.Projected, "2026-11-17"), at(m.Projected, "2026-11-18"), at(m.Projected, "2026-11-23"), at(m.Projected, "2026-11-26")}
+	// 1.6 a day: 4 left on the season start, done on 11-26
+	if strings.Join(got, " ") != "20 10 0 0 - - 12 4 0" {
+		t.Fatal(got)
+	}
+	if m.Outlook != "amber" || !strings.Contains(m.OutlookText, "4 responders will remain on 11-23-2026") || !strings.Contains(m.OutlookText, "11-26-2026") {
+		t.Fatal(m.Outlook, m.OutlookText)
 	}
 
-	// history that starts on or after the season start has no ideal line
+	outlook := func(first, second float64) string {
+		s.Days[0].Metrics[0].Remaining, s.Days[1].Metrics[0].Remaining = first, second
+		return BuildBurndown(s).Metrics[0].Outlook
+	}
+	for _, c := range []struct {
+		first, second float64
+		want          string
+	}{
+		{40, 10, "green"}, // done before the season start
+		{20, 20, "red"},   // flat
+		{20, 25, "red"},   // rising
+		{100, 99, "red"},  // too slow to finish this season
+		{5, 0, "green"},   // already done
+	} {
+		if got := outlook(c.first, c.second); got != c.want {
+			t.Errorf("%v -> %v: %s, want %s", c.first, c.second, got, c.want)
+		}
+	}
+
+	// history that starts after the season start aims at the target date
 	s.Days[0].Date, s.Days[1].Date = "2026-12-07", "2026-12-08"
+	outlook(20, 18)
 	b = BuildBurndown(s)
-	if b.HasIdeal || b.Metrics[0].Ideal != nil || len(b.Dates) != 2 || !strings.Contains(b.Note, "no ideal line") {
-		t.Fatalf("%+v", b)
+	if !b.HasIdeal || b.Deadline != "2027-01-15" || b.Dates[0] != "2026-11-23" || !strings.Contains(b.Note, "target date") || b.Metrics[0].Outlook != "green" {
+		t.Fatal(b.Deadline, b.Dates[0], b.Note, b.Metrics[0].Outlook)
+	}
+	// one saved day has no trend
+	s.Days = s.Days[:1]
+	if m := BuildBurndown(s).Metrics[0]; m.Outlook != "na" || m.Projected != nil {
+		t.Fatalf("%+v", m)
 	}
 	if b = BuildBurndown(SeasonHistory{SeasonStart: "11-23-2026"}); len(b.Metrics) != 0 || b.Note == "" {
 		t.Fatalf("empty: %+v", b)
@@ -109,7 +150,7 @@ func TestReviewDecisionUpdatesTodaysSnapshot(t *testing.T) {
 	// the history endpoint serves the report's season
 	w = httptest.NewRecorder()
 	a.routes().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/history", nil))
-	if !strings.Contains(w.Body.String(), `"dates":["2026-12-07"]`) {
+	if !strings.Contains(w.Body.String(), `"latest":"2026-12-07"`) {
 		t.Fatal(w.Body.String())
 	}
 }
@@ -141,7 +182,7 @@ func TestWorkbookHasBurndownCharts(t *testing.T) {
 	if v, _ := f.GetCellValue(burnData, "B1"); v != "Notification Readiness remaining" {
 		t.Fatal(v)
 	}
-	if v, _ := f.GetCellValue(burnData, "D4"); v != "0" { // the ideal on the season start
+	if v, _ := f.GetCellValue(burnData, "D12"); v != "0" { // the ideal on the season start
 		t.Fatal("ideal:", v)
 	}
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
@@ -207,7 +248,7 @@ func TestBurndownToggle(t *testing.T) {
 		t.Fatal("export has burndown while off:", s)
 	}
 	showBurndown(t, a, true)
-	if !strings.Contains(get("/api/history").Body.String(), `"dates":["2026-11-10"`) {
+	if !strings.Contains(get("/api/history").Body.String(), `"latest":"2026-11-10"`) {
 		t.Fatal("history saved while off is not shown")
 	}
 	if s := sheets(); !strings.Contains(s, "Burndown|Burndown data") {

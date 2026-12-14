@@ -177,7 +177,7 @@ function render(){
   $('meta').textContent=`Generated ${report.generated_at} · season ${report.window} · Red < ${report.red_below}%, Amber < ${report.amber_below}%`;
   $('cards').innerHTML=report.metrics.map((m,i)=>`<div class="card ${m.status} ${i===selected?'sel':''}" data-i="${i}">
     <div class="n">${esc(m.name)}</div><div class="p">${m.info?m.num:m.status==='na'?'n/a':m.pct.toFixed(1)+'%'}</div>
-    <div class="d">${m.pass_fail?`<b>${m.status==='pass'?'PASS':'FAIL'}</b> · ${m.num} of ${m.den} ${esc(m.unit)}`:m.info?`of ${m.den} in-scope ${esc(m.unit)}`:`${m.num} of ${m.den} ${esc(m.unit)}`}</div>${m.note?`<div class="d">${esc(m.note)}</div>`:''}</div>`).join('');
+    <div class="d">${m.info?`of ${m.den} in-scope ${esc(m.unit)}`:`${m.num} of ${m.den} ${esc(m.unit)}`}</div>${m.note?`<div class="d">${esc(m.note)}</div>`:''}</div>`).join('');
   document.querySelectorAll('#cards .card').forEach(c=>c.onclick=()=>{selected=+c.dataset.i;render()});
   const m=report.metrics[selected];
   const tables=m.tables.map((t,ti)=>{
@@ -236,7 +236,7 @@ const fmtN=v=>v==null?'–':Number.isInteger(v)?String(v):v.toFixed(1);
 function burnChart(b,m){
   // remaining and ideal on the left axis; the total (scope) on its own right axis
   const W=560,Hh=252,L=52,R=52,T=22,B=34, x0=toDay(b.dates[0]), x1=toDay(b.dates[b.dates.length-1]);
-  const vals=[...m.remaining,...(m.ideal||[])].filter(v=>v!=null), ymax=niceMax(Math.max(0,...vals)*1.05);
+  const vals=[...m.remaining,...(m.ideal||[]),...(m.projected||[])].filter(v=>v!=null), ymax=niceMax(Math.max(0,...vals)*1.05);
   const tmax=niceMax(Math.max(0,...m.total.filter(v=>v!=null))*1.05);
   const X=d=>L+(x1>x0?(toDay(d)-x0)/(x1-x0):0.5)*(W-L-R), Y=v=>T+(1-v/ymax)*(Hh-T-B), YT=v=>T+(1-v/tmax)*(Hh-T-B);
   const path=(arr,y=Y)=>{let d='',pen=false;arr.forEach((v,i)=>{if(v==null) return; d+=(pen?'L':'M')+X(b.dates[i]).toFixed(1)+' '+y(v).toFixed(1);pen=true;});return d;};
@@ -246,7 +246,12 @@ function burnChart(b,m){
   // date labels at least 44px apart, always the last one
   let lastX=-1e9; const n=b.dates.length, xs=b.dates.map(X);
   b.dates.forEach((d,i)=>{const x=xs[i]; if(i===n-1||(x-lastX>=44&&xs[n-1]-x>=44)){g+=`<text x="${x.toFixed(1)}" y="${Hh-B+16}" text-anchor="middle">${d.slice(5,7)}-${d.slice(8,10)}</text>`;lastX=x;}});
-  if(b.has_ideal&&b.deadline){const x=X(b.deadline).toFixed(1);g+=`<line x1="${x}" x2="${x}" y1="${T}" y2="${Hh-B}" stroke="var(--ideal)" stroke-dasharray="2 3"/><text x="${x}" y="${Hh-4}" text-anchor="end">season start</text>`;}
+  const mark=(d,label,colour,anchor)=>{if(!d||b.dates.indexOf(d)<0) return; const x=X(d).toFixed(1);g+=`<line x1="${x}" x2="${x}" y1="${T}" y2="${Hh-B}" stroke="${colour}" stroke-dasharray="2 3"/><text x="${x}" y="${Hh-4}" text-anchor="${anchor}">${label}</text>`;};
+  const atStart=b.deadline&&b.deadline!==b.end;
+  if(b.has_ideal&&atStart) mark(b.deadline,'season start','var(--ideal)','middle');
+  mark(b.end,'target date','var(--ideal)','end');
+  const colour={green:'var(--green)',amber:'var(--amber)',red:'var(--red)'}[m.outlook]||'var(--accent)';
+  if(m.projected) g+=`<path d="${path(m.projected)}" fill="none" stroke="${colour}" stroke-width="2" stroke-dasharray="2 3"/>`;
   if(m.ideal) g+=`<path d="${path(m.ideal)}" fill="none" stroke="var(--ideal)" stroke-width="1.5" stroke-dasharray="6 4"/>`;
   g+=`<path d="${path(m.total,YT)}" fill="none" stroke="var(--mute)" stroke-width="1.5" stroke-dasharray="4 3"/>`;
   g+=`<path d="${path(m.remaining)}" fill="none" stroke="var(--accent)" stroke-width="2.5"/>`;
@@ -254,7 +259,9 @@ function burnChart(b,m){
   m.remaining.forEach((v,i)=>{if(v!=null){const imp=SRC[(b.sources||[])[i]]; g+=`<circle cx="${X(b.dates[i]).toFixed(1)}" cy="${Y(v).toFixed(1)}" r="3.5" fill="${imp?'var(--card)':'var(--accent)'}" stroke="var(--accent)" stroke-width="1.5"><title>${usDay(b.dates[i])}${imp||''}: ${fmtN(v)} ${esc(m.unit)} left of ${fmtN(m.total[i])}${m.ideal?` (ideal ${fmtN(m.ideal[i])})`:''}</title></circle>`;}});
   const idx=m.remaining.map((v,i)=>v==null?-1:i).filter(i=>i>=0), last=idx[idx.length-1], first=idx[0];
   const sub=last==null?'':`${fmtN(m.remaining[last])} ${esc(m.unit)} left of ${fmtN(m.total[last])} on ${usDay(b.dates[last])}`+(first!==last?` · ${fmtN(m.remaining[first])} on ${usDay(b.dates[first])}`:'');
-  return `<figure><figcaption>${esc(m.name)}</figcaption><div class="muted"><small>${sub}</small></div>
+  const word={green:'On track',amber:'Late',red:'Behind',na:'No trend'}[m.outlook]||'';
+  return `<figure><figcaption>${esc(m.name)} <span class="chip ${m.outlook}">${word}</span></figcaption><div class="muted"><small>${sub}</small></div>
+    <div><small>${esc(m.outlook_text)}</small></div>
     <svg viewBox="0 0 ${W} ${Hh}" role="img" aria-label="${esc(m.name)} burndown">${g}</svg></figure>`;
 }
 function renderBurndown(b){
@@ -265,7 +272,7 @@ function renderBurndown(b){
   let h=`<p class="muted">Season ${esc(b.season_start)} to ${esc(b.target_date)} · ${saved} saved day${saved===1?'':'s'}. Each run saves that day's results; a later run on the same day, or a review decision, replaces them.</p>`;
   if(b.note) h+=`<p class="muted">${esc(b.note)}</p>`;
   if(b.metrics.length&&b.dates.length){
-    h+=`<p class="muted"><span class="key"></span>Remaining<span class="key total"></span>Total (scope, right axis) · hollow points are imported${b.has_ideal?`<span class="key ideal"></span>Ideal, zero on the season start ${esc(usDay(b.deadline))}`:''}</p>`;
+    h+=`<p class="muted"><span class="key"></span>Remaining<span class="key total"></span>Total (scope, right axis) · hollow points are imported${b.has_ideal?`<span class="key ideal"></span>Ideal, zero on ${esc(usDay(b.deadline))}`:''} · dotted: projected from the last 3 weeks' trend, coloured by outlook</p>`;
     h+=`<div class="burn">${b.metrics.map(m=>burnChart(b,m)).join('')}</div>`;
   }
   $('burn-body').innerHTML=h;
