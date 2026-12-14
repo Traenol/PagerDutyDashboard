@@ -129,6 +129,17 @@ func gaps(req span, cov []span) []span {
 	return out
 }
 
+// pastAsCovered returns cov with everything from the season start up to now
+// added: a gap that is over can no longer be fixed, so it is neither counted
+// against coverage nor listed. cov itself is not changed.
+func pastAsCovered(cov []span, seasonStart, now time.Time) []span {
+	out := append([]span(nil), cov...)
+	if now.After(seasonStart) {
+		out = append(out, span{seasonStart, now})
+	}
+	return mergeSpans(out)
+}
+
 func pctOf(num, den float64) float64 {
 	if den == 0 {
 		return 0
@@ -728,15 +739,16 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 	for _, id := range polOrder {
 		p := pols[id]
 		n := weight(p) // every in-scope service on the policy needs the coverage
+		l1 := pastAsCovered(p.l1, seasonStart, now)
 		seasonReq += n * hoursOf([]span{season})
-		seasonStaff += n * hoursOf(clip(p.l1, season))
+		seasonStaff += n * hoursOf(clip(l1, season))
 		for _, w := range wins {
 			r := n * hoursOf([]span{w.span})
-			st := n * hoursOf(clip(p.l1, w.span))
+			st := n * hoursOf(clip(l1, w.span))
 			reqH += r
 			staffH += st
 			if st < r-0.001 {
-				hp.Rows = append(hp.Rows, []any{p.ep.Name, p.ep.HTMLURL, svcNames(p), weight(p), teamNames(p), w.Name, round1(r), round1(st), pct1(st, r), fmtGaps(gaps(w.span, p.l1)), managers(p)})
+				hp.Rows = append(hp.Rows, []any{p.ep.Name, p.ep.HTMLURL, svcNames(p), weight(p), teamNames(p), w.Name, round1(r), round1(st), pct1(st, r), fmtGaps(gaps(w.span, l1)), managers(p)})
 				var sids []string
 				for sid := range p.l1Sched {
 					sids = append(sids, sid)
@@ -748,7 +760,7 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 		}
 	}
 	m3 := Metric{Key: "holiday", Name: "Holiday Coverage",
-		Definition: "Level-1 on-call hours staffed ÷ required hours inside the holiday windows, summed over policy × window pairs and weighted by the number of in-scope services on each policy (required = services × holiday hours). Deleted, missing or excluded-role users never count.",
+		Definition: "Level-1 on-call hours staffed ÷ required hours inside the holiday windows, summed over policy × window pairs and weighted by the number of in-scope services on each policy (required = services × holiday hours). Deleted, missing or excluded-role users never count. Time already past counts as staffed: only gaps that are ongoing or still to come are counted and listed.",
 		Num:        round1(staffH), Den: round1(reqH), Unit: "hours",
 		Note:   fmt.Sprintf("Whole season %s to %s: %.1f%% covered", seasonStart.Format(dateLayout), targetEnd.Add(-time.Second).Format(dateLayout), pct1(seasonStaff, seasonReq)),
 		Tables: []Table{hp}, Reviews: holidayReviews, rawNum: staffH, rawDen: reqH}
@@ -762,7 +774,8 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 	for _, id := range polOrder {
 		p := pols[id]
 		n := weight(p) // every in-scope service on the policy needs the coverage
-		cov := hoursOf(clip(p.l1, req))
+		l1 := pastAsCovered(p.l1, seasonStart, now)
+		cov := hoursOf(clip(l1, req))
 		reqAll += n * reqHours
 		covAll += n * cov
 		if cov >= reqHours-0.001 {
@@ -789,11 +802,11 @@ func Analyze(ctx context.Context, s Settings, apiKey string, logf func(string)) 
 		if sched == "" {
 			sched = "(none: no v3 schedule or user at level 1)"
 		}
-		sp.Rows = append(sp.Rows, []any{p.ep.Name, strings.Join(su, "; "), p.ep.HTMLURL, svcNames(p), weight(p), teamNames(p), sched, round1(n * reqHours), round1(n * cov), pct1(cov, reqHours), fmtGaps(gaps(req, p.l1)), managers(p)})
+		sp.Rows = append(sp.Rows, []any{p.ep.Name, strings.Join(su, "; "), p.ep.HTMLURL, svcNames(p), weight(p), teamNames(p), sched, round1(n * reqHours), round1(n * cov), pct1(cov, reqHours), fmtGaps(gaps(req, l1)), managers(p)})
 		reviews = append(reviews, ReviewRow{ID: p.ep.ID, Status: reviewPending, policy: p.ep.Name, schedules: sids, missing: n * (reqHours - cov)})
 	}
 	m4 := Metric{Key: "completeness", Name: "Schedule Completeness",
-		Definition: "Covered ÷ required level-1 on-call hours (an active, non-deleted eligible user on call at level 1), from the season start through the target date, summed over in-scope policies and weighted by the number of in-scope services on each policy (required = services × hours in window). v3 schedules only.",
+		Definition: "Covered ÷ required level-1 on-call hours (an active, non-deleted eligible user on call at level 1), from the season start through the target date, summed over in-scope policies and weighted by the number of in-scope services on each policy (required = services × hours in window). v3 schedules only. Time already past counts as covered: only gaps that are ongoing or still to come are counted and listed.",
 		Num:        round1(covAll), Den: round1(reqAll), Unit: "hours",
 		Note:   fmt.Sprintf("Required window %s → %s", fmtT(req.s), fmtT(req.e)),
 		Tables: []Table{sp}, Reviews: reviews, rawNum: covAll, rawDen: reqAll}
