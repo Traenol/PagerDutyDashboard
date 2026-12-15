@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -158,6 +159,13 @@ func (e *Engine) register(mux *http.ServeMux) {
 	post("replan", func(w http.ResponseWriter, r *http.Request, b drillBody) {
 		reply(w, ok, e.Replan(r.Context(), b.Schedule))
 	})
+	post("move", func(w http.ResponseWriter, r *http.Request, b drillBody) {
+		if len(b.EPIDs) != 1 {
+			reply(w, nil, errors.New("give exactly one escalation policy"))
+			return
+		}
+		reply(w, ok, e.MoveEP(r.Context(), b.EPIDs[0], b.Phase))
+	})
 	post("overlap", func(w http.ResponseWriter, r *http.Request, b drillBody) {
 		reply(w, ok, e.SetOverlap(b.Action, b.EPIDs))
 	})
@@ -211,4 +219,5 @@ type drillBody struct {
 	Mode    string   `json:"mode"`
 	Action  string   `json:"action"` // overlap decision
 	EPIDs   []string `json:"ep_ids"`
+	Phase   int      `json:"phase"` // move: the phase to put the policy in; 0 leaves it out
 }

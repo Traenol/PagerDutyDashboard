@@ -147,7 +147,7 @@
     if (!dry || sim) html += reportHTML(d);
     if (sim) html += simHTML(d);
     html += overlapHTML(d, live && d.status === 'awaiting approval' && !off);
-    html += planHTML(d);
+    html += planHTML(d, live && (d.status === 'awaiting approval' || d.status === 'approved') && !off && !running);
     return html;
   }
 
@@ -239,20 +239,33 @@
       <h4>Script</h4>${table(['Team', 'Escalation policy', 'Scenario', 'Expected result'], d.simulation.script.map(x => [esc(x.team), esc(x.ep), esc(x.scenario), esc(x.expected)]))}</div>`;
   }
 
-  function planHTML(d) {
+  const LEFT_OUT = 'left out of the drill by the operator';
+
+  function planHTML(d, canEdit) {
     const eps = [...(d.plan.eps || [])].sort((a, b) => a.phase - b.phase || a.name.localeCompare(b.name));
     if (!eps.length) return '';
     const failed = eps.filter(e => e.fail_reason);
     const phases = d.phases || [];
+    const open = phases.filter(p => p.status === 'pending');
+    // move a policy out of its phase into another one that has not run, or out of the drill
+    const mover = e => {
+      if (!canEdit || (e.fail_reason && e.fail_reason !== LEFT_OUT)) return '';
+      const here = e.fail_reason ? 0 : e.phase;
+      const opts = open.filter(p => p.number !== here).map(p => `<option value="${p.number}">${e.fail_reason ? 'Add to' : 'Move to'} phase ${p.number}${d.config.schedule ? ' (' + esc(planned(p)) + ')' : ''}</option>`).join('');
+      if (!here && !e.fail_reason) return '';
+      if (!opts && e.fail_reason) return '';
+      return `<select data-mv="${esc(e.ep_id)}" data-name="${esc(e.name)}" data-from="${here}"><option value="">Change…</option>${opts}${e.fail_reason ? '' : '<option value="out">Leave out of the drill</option>'}</select>`;
+    };
     return `<div class="box"><h3 style="margin-top:0">Drill plan</h3>
       <p>${phases.length} phases: ${phases.map(p => `phase ${p.number} has ${p.ep_ids.length}`).join(', ') || 'none'} · ${failed.length} failed EPs · seed ${esc(d.plan.seed)}${d.plan.approved_at ? ' · approved ' + esc(when(d.plan.approved_at)) : ''}</p>
       ${(d.plan.changes || []).length ? `<h4 class="err">Changed since the imported file</h4><div class="tw">${d.plan.changes.map(n => `<div>${esc(n)}</div>`).join('')}</div>` : ''}
       ${d.plan.coverage ? `<p><b>${esc(d.plan.coverage)}</b></p>` : ''}
       ${d.config.schedule ? `<h4>Phase times</h4>${table(['Phase', 'Planned start', 'Start no later than', 'EPs'], phases.map(p => [p.number, esc(planned(p)), esc(when(p.start_by)), p.ep_ids.length]))}` : ''}
       ${(d.plan.notes || []).length ? `<h4>Why some phases are short</h4><div class="tw">${d.plan.notes.map(n => `<div>${esc(n)}</div>`).join('')}</div>` : ''}
-      <h4>Failed escalation policies</h4>${table(['Escalation policy', 'Team', 'Reason'], failed.map(e => [link(e.url, e.name), esc(e.team_name), esc(e.fail_reason)]))}
-      <h4>All escalation policies</h4>${table(['Phase', 'Escalation policy', 'Team', 'Service to be created', ...(d.config.schedule ? ['Level 1'] : []), 'Users who could be paged'],
-        eps.map(e => [e.fail_reason ? '<span class="err">failed</span>' : e.phase, link(e.url, e.name), esc(e.team_name), esc(e.fail_reason ? '' : e.service_name), ...(d.config.schedule ? [esc((e.primary || []).map(u => u.name).join(', '))] : []), esc((e.users || []).map(u => u.name).join(', '))]))}</div>`;
+      ${canEdit ? '<p class="muted">Use <b>Change…</b> on a row to move a policy to a later phase, or leave it out of the drill and add it to a phase later. Phases that have run cannot be changed, and the plan must be approved again after a change.</p>' : ''}
+      <h4>Failed escalation policies</h4>${table(['Escalation policy', 'Team', 'Reason', ...(canEdit ? ['Change'] : [])], failed.map(e => [link(e.url, e.name), esc(e.team_name), esc(e.fail_reason), ...(canEdit ? [mover(e)] : [])]))}
+      <h4>All escalation policies</h4>${table(['Phase', 'Escalation policy', 'Team', 'Service to be created', ...(d.config.schedule ? ['Level 1'] : []), 'Users who could be paged', ...(canEdit ? ['Change'] : [])],
+        eps.map(e => [e.fail_reason ? '<span class="err">failed</span>' : e.phase, link(e.url, e.name), esc(e.team_name), esc(e.fail_reason ? '' : e.service_name), ...(d.config.schedule ? [esc((e.primary || []).map(u => u.name).join(', '))] : []), esc((e.users || []).map(u => u.name).join(', ')), ...(canEdit ? [mover(e)] : [])]))}</div>`;
   }
 
   function tick() {
@@ -267,7 +280,7 @@
   const actions = {
     async approve(d) {
       const c = await ask('Approve this drill plan?', `<p><b>This drill sends real pages to real people.</b></p><ul><li>Teams: ${esc(d.config.team_names.join(', '))}</li>
-        <li>Naming convention: <code>${esc(d.config.name_template)}</code></li><li>Phases: ${d.phases.length}</li>${(d.plan.overlaps || []).length ? `<li><b>${d.plan.overlaps.length === 1 ? '1 person' : d.plan.overlaps.length + ' people'} may be paged by more than one policy in the same phase</b> (accepted overlaps).</li>` : ''}${d.config.schedule && d.phases.length ? `<li>First planned ${esc(planned(d.phases.find(p => p.status === 'pending')))}, last ${esc(planned(d.phases[d.phases.length - 1]))}. Each is started by hand.</li>` : ''}</ul><p>Phase membership is locked once approved.</p>`, [['yes', 'Approve: real pages will go out', 'act']]);
+        <li>Naming convention: <code>${esc(d.config.name_template)}</code></li><li>Phases: ${d.phases.length}</li>${(d.plan.overlaps || []).length ? `<li><b>${d.plan.overlaps.length === 1 ? '1 person' : d.plan.overlaps.length + ' people'} may be paged by more than one policy in the same phase</b> (accepted overlaps).</li>` : ''}${d.config.schedule && d.phases.length ? `<li>First planned ${esc(planned(d.phases.find(p => p.status === 'pending')))}, last ${esc(planned(d.phases[d.phases.length - 1]))}. Each is started by hand.</li>` : ''}</ul><p>Phase membership is locked once approved. Moving a policy to another phase later needs a new approval.</p>`, [['yes', 'Approve: real pages will go out', 'act']]);
       if (c === 'yes') call('approve', { seed: d.plan.seed, confirm: true });
     },
     regenerate() { call('regenerate'); },
@@ -303,6 +316,15 @@
   };
 
   $('d-view').addEventListener('click', e => { const a = e.target.dataset.act; if (a && st.drill) actions[a](st.drill, (e.target.dataset.ids || '').split(',').filter(Boolean)); });
+  $('d-view').addEventListener('change', async e => {
+    const sel = e.target, id = sel.dataset.mv;
+    if (!id || !sel.value) return;
+    const to = sel.value === 'out' ? 0 : +sel.value, name = sel.dataset.name, from = +sel.dataset.from;
+    sel.value = '';
+    const what = to === 0 ? `leave <b>${esc(name)}</b> out of the drill` : from ? `move <b>${esc(name)}</b> from phase ${from} to phase ${to}` : `add <b>${esc(name)}</b> to phase ${to}`;
+    const c = await ask('Change the plan?', `<p>This will ${what}. Nothing is paged. The plan goes back to awaiting approval, and you must approve it again before any phase can start.</p>`, [['yes', 'Change the plan', 'act']]);
+    if (c === 'yes') call('move', { ep_ids: [id], phase: to });
+  });
   $('d-view').addEventListener('change', e => { if (e.target.id === 'd-hist') { viewId = e.target.value; dry = false; shown = ''; refresh(); } });
 
   $('d-new').addEventListener('input', preview);
