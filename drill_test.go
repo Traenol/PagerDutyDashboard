@@ -516,7 +516,7 @@ func TestMetrics(t *testing.T) {
 			item("A", entry("notify_log_entry", "u1", "sms", 0), entry("notify_log_entry", "u2", "phone", 0),
 				entry("acknowledge_log_entry", "u1", "", 4*time.Minute), entry("acknowledge_log_entry", "u2", "", 2*time.Minute)),
 			item("A", entry("notify_log_entry", "u1", "email", 0)),
-			// resolved without acknowledging: counts as resolved only
+			// resolved without acknowledging: the resolve counts as the acknowledgement
 			item("B", entry("notify_log_entry", "u3", "slack", 0), entry("resolve_log_entry", "u3", "", time.Minute)),
 		}}},
 	}
@@ -525,16 +525,21 @@ func TestMetrics(t *testing.T) {
 	if *a.MTTASeconds != 120 || a.Responders != 2 || a.Ackers != 2 || *a.PctAcknowledged != 50 {
 		t.Fatalf("A: %+v", a)
 	}
-	if b.MTTASeconds != nil || *b.PctAcknowledged != 0 || *b.PctResolved != 100 || b.FailedEPs != 1 {
+	if *b.MTTASeconds != 60 || b.Ackers != 1 || b.Timely != 1 || b.Levels[0] != 1 || *b.PctAcknowledged != 100 || b.Acknowledged != 1 || b.ResolvedUnacked != 1 || *b.PctResolved != 100 || b.FailedEPs != 1 {
 		t.Fatalf("B: %+v", b)
 	}
+	listed := false
 	for _, i := range r.Incidents {
+		listed = listed || i.Outcome == "resolved without acknowledgement"
 		if i.URL != "https://x.pagerduty.com/incidents/i" {
 			t.Fatal("incident link missing:", i.URL)
 		}
 	}
+	if !listed {
+		t.Fatal("an incident resolved without acknowledging is not listed as such")
+	}
 	o := r.Overall
-	if o.Incidents != 3 || o.Responders != 3 || o.Ackers != 2 || r.Notifications != 4 || r.ByType["other"] != 1 || r.ByType["sms"] != 1 || r.EPsRun != 3 || r.PhasesRun != 1 {
+	if o.Incidents != 3 || o.Responders != 3 || o.Ackers != 3 || r.Notifications != 4 || r.ByType["other"] != 1 || r.ByType["sms"] != 1 || r.EPsRun != 3 || r.PhasesRun != 1 {
 		t.Fatalf("overall: %+v %v", o, r.ByType)
 	}
 }

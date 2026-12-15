@@ -14,17 +14,18 @@ var notifyTypes = []string{"push", "sms", "phone", "email", "other"}
 
 type Stats struct {
 	Team            string   `json:"team"`
-	Incidents       int      `json:"incidents"` // created
-	Reviewed        int      `json:"reviewed"`  // with gathered data: the denominator
-	Acknowledged    int      `json:"acknowledged"`
-	Resolved        int      `json:"resolved"`     // by a responder, before review
-	MTTASeconds     *float64 `json:"mtta_seconds"` // nil: n/a
-	PctAcknowledged *float64 `json:"pct_acked"`    // nil: n/a
-	PctResolved     *float64 `json:"pct_resolved"` // nil: n/a
-	Responders      int      `json:"responders"`   // distinct users notified
-	Ackers          int      `json:"ackers"`       // distinct users who acknowledged
-	FailedEPs       int      `json:"failed_eps"`   // plan, run-time and creation failures
-	FailureReasons  []string `json:"fail_reasons"` // "EP: reason"
+	Incidents       int      `json:"incidents"`        // created
+	Reviewed        int      `json:"reviewed"`         // with gathered data: the denominator
+	Acknowledged    int      `json:"acknowledged"`     // includes ResolvedUnacked
+	ResolvedUnacked int      `json:"resolved_unacked"` // answered by resolving, never acknowledged: the resolve counts as the acknowledgement
+	Resolved        int      `json:"resolved"`         // by a responder, before review
+	MTTASeconds     *float64 `json:"mtta_seconds"`     // nil: n/a
+	PctAcknowledged *float64 `json:"pct_acked"`        // nil: n/a
+	PctResolved     *float64 `json:"pct_resolved"`     // nil: n/a
+	Responders      int      `json:"responders"`       // distinct users notified
+	Ackers          int      `json:"ackers"`           // distinct users who acknowledged
+	FailedEPs       int      `json:"failed_eps"`       // plan, run-time and creation failures
+	FailureReasons  []string `json:"fail_reasons"`     // "EP: reason"
 
 	InScope       int               `json:"in_scope"` // escalation policies in the plan
 	Tested        int               `json:"tested"`   // of those, with a test incident
@@ -264,6 +265,7 @@ func buildReport(d *Drill, now time.Time) *DrillReport {
 			method := ""
 			before, after := map[string]bool{}, map[string]bool{} // notified before and after the first escalation
 			resolvedBy := ""
+			resolvedUnacked := false // the first answer was a resolve, not an acknowledgement
 			var logs []logEntry
 			for _, raw := range it.Gathered.LogEntries {
 				var le logEntry
@@ -338,6 +340,14 @@ func buildReport(d *Drill, now time.Time) *DrillReport {
 				case "resolve_log_entry":
 					if byUser(le.Agent) {
 						resolvedBy = le.Agent.Summary
+						if firstAck.IsZero() {
+							// resolving without acknowledging first: the resolve is the acknowledgement
+							firstAck, method, resolvedUnacked = le.CreatedAt, ackMethod(le.Channel.Type), true
+							ir.Acks = append(ir.Acks, le.Agent.Summary+" at "+le.CreatedAt.Format(time.RFC3339)+" (resolved)")
+							for _, t := range counted {
+								t.ackers[le.Agent.ID] = true
+							}
+						}
 					}
 				}
 			}
@@ -356,10 +366,10 @@ func buildReport(d *Drill, now time.Time) *DrillReport {
 			answered := ir.MTTASeconds != nil || resolvedBy != ""
 			exhausted := path.total() > 0 && it.Gathered.At.Sub(created) >= path.total()
 			switch {
+			case resolvedUnacked:
+				ir.Outcome, ir.Level, ir.Method = "resolved without acknowledgement", path.level(escalations), method
 			case ir.MTTASeconds != nil:
 				ir.Outcome, ir.Level, ir.Method = "acknowledged", path.level(escalations), method
-			case resolvedBy != "":
-				ir.Outcome = "resolved without acknowledgement"
 			case exhausted:
 				ir.Outcome = "unanswered"
 			case path.total() > 0:
@@ -405,6 +415,9 @@ func buildReport(d *Drill, now time.Time) *DrillReport {
 				if ir.MTTASeconds != nil {
 					t.Acknowledged++
 					t.mttaSum += *ir.MTTASeconds
+					if resolvedUnacked { // still listed as resolved without acknowledgement
+						t.ResolvedUnacked++
+					}
 				}
 				if resolvedBy != "" {
 					t.Resolved++

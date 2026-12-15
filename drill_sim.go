@@ -38,23 +38,24 @@ const (
 	simSamePerson = "escalated back to the same person, who acknowledged"
 	simUnanswered = "nobody answered"
 	simDelivery   = "push and SMS failed, acknowledged by phone"
+	simResolved   = "resolved without acknowledging"
 	simNotCreated = "test incident could not be created"
 )
 
 // simScript is repeated over the drill's policies. The first few cover every
 // case, so that even a small drill shows them.
-var simScript = []string{simOnTime, simLevel2, simLate, simUnanswered, simDelivery, simOnTime, simOnTime, simLevel3, simOnTime, simNotCreated,
+var simScript = []string{simOnTime, simLevel2, simLate, simUnanswered, simDelivery, simResolved, simOnTime, simLevel3, simOnTime, simNotCreated,
 	simOnTime, simOnTime, simSamePerson, simOnTime, simOnTime, simOnTime, simOnTime, simOnTime, simOnTime, simOnTime}
 
 // simulate runs every phase of d with invented responses and builds its report.
 func simulate(d *Drill, now time.Time) {
 	sim := &Simulation{Script: []SimIncident{}}
 	var (
-		tested, acked, timely, known, unanswered, unfinished, escalated, alternate, sent, failed, n int
-		ackSum                                                                                      time.Duration
-		levels                                                                                      [levelBuckets]int
-		methods                                                                                     = map[string]int{}
-		people                                                                                      = map[string]string{}
+		tested, acked, resolvedUnacked, timely, known, unanswered, unfinished, escalated, alternate, sent, failed, n int
+		ackSum                                                                                                       time.Duration
+		levels                                                                                                       [levelBuckets]int
+		methods                                                                                                      = map[string]int{}
+		people                                                                                                       = map[string]string{}
 	)
 	// responders are placeholders: no real person is shown answering or not
 	person := func(epID string, level int) Ref {
@@ -125,7 +126,7 @@ func simulate(d *Drill, now time.Time) {
 			case simDelivery:
 				method, ackAt = "phone", within(1, 3)
 			}
-			if level == 1 && scenario != simOnTime && scenario != simDelivery && scenario != simUnanswered && scenario != simLate {
+			if level == 1 && scenario != simOnTime && scenario != simDelivery && scenario != simUnanswered && scenario != simLate && scenario != simResolved {
 				scenario += " (this policy has one level, so level 1 answered)"
 			}
 			same := strings.HasPrefix(scenario, simSamePerson)
@@ -186,7 +187,14 @@ func simulate(d *Drill, now time.Time) {
 				status = "acknowledged"
 				agent := who(level)
 				channel := map[string]string{"phone": "phone", "sms": "sms", "mobile app": "mobile", "web": "website"}[method]
-				entry("acknowledge_log_entry", ackAt, map[string]any{"agent": agent, "channel": map[string]any{"type": channel}})
+				if scenario == simResolved {
+					// the responder resolves it from the web without acknowledging: the resolve is the answer
+					status, method, channel = "resolved", "web", "website"
+					entry("resolve_log_entry", ackAt, map[string]any{"agent": agent, "channel": map[string]any{"type": channel}})
+					resolvedUnacked++
+				} else {
+					entry("acknowledge_log_entry", ackAt, map[string]any{"agent": agent, "channel": map[string]any{"type": channel}})
+				}
 				acked++
 				ackSum += ackAt
 				levels[min(level, levelBuckets)-1]++
@@ -197,6 +205,9 @@ func simulate(d *Drill, now time.Time) {
 					in = "in time"
 				}
 				expected = fmt.Sprintf("acknowledged after %d minutes (%s), level %d, by %s", int(ackAt.Minutes()), in, level, method)
+				if scenario == simResolved {
+					expected = fmt.Sprintf("resolved after %d minutes (%s) without acknowledging: counted as the acknowledgement, level %d, web; listed as resolved without acknowledgement", int(ackAt.Minutes()), in, level)
+				}
 			}
 			if ups > 0 {
 				escalated++
@@ -230,6 +241,7 @@ func simulate(d *Drill, now time.Time) {
 	check("Policies tested (Drill Coverage)", ratio(tested, len(d.Plan.EPs)), ratio(o.Tested, o.InScope))
 	check("Incidents acknowledged", ratio(acked, tested), ratio(o.Acknowledged, o.Reviewed))
 	check("Mean time to acknowledge", mean(ackSum.Seconds(), acked), minutesText(o.MTTASeconds))
+	check("Resolved without acknowledging", fmt.Sprint(resolvedUnacked), fmt.Sprint(o.ResolvedUnacked))
 	check("Acknowledged within 5 minutes", ratio(timely, tested), ratio(o.Timely, o.Reviewed))
 	check("Unanswered after every level", ratio(unanswered, known), ratio(o.Unanswered, o.PathKnown))
 	check("Still escalating at review", fmt.Sprint(unfinished), fmt.Sprint(o.Unfinished))

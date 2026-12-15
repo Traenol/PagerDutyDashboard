@@ -157,12 +157,22 @@ func successRows(o Stats, phasesLeft int) []MetricRow {
 	return []MetricRow{
 		{"Drill Coverage", pctText(o.Coverage), "100%", o.Status["coverage"], coverage},
 		{"Acknowledgment Rate", pctText(o.PctAcknowledged), fmt.Sprintf("≥%d%%", targetAck), o.Status["acked"],
-			fmt.Sprintf("%d of %d reviewed incidents acknowledged", o.Acknowledged, o.Reviewed)},
+			ackedDetail(o)},
 		{"Mean Time to Acknowledge (MTTA)", minutesText(o.MTTASeconds), "≤5 minutes", o.Status["mtta"], "acknowledged incidents only"},
 		{"Timely Acknowledgment Rate", pctText(o.PctTimely), fmt.Sprintf("≥%d%% within 5 minutes", targetTimely), o.Status["timely"],
 			fmt.Sprintf("%d of %d reviewed incidents acknowledged within 5 minutes", o.Timely, o.Reviewed)},
 		{"Unanswered Escalation Rate", pctText(o.PctUnanswered), "0%", o.Status["unanswered"], unanswered},
 	}
+}
+
+// ackedDetail explains the acknowledgment count, including the incidents that
+// were resolved by a responder without acknowledging first.
+func ackedDetail(o Stats) string {
+	s := fmt.Sprintf("%d of %d reviewed incidents acknowledged", o.Acknowledged, o.Reviewed)
+	if o.ResolvedUnacked > 0 {
+		s += fmt.Sprintf(", including %d resolved without acknowledging (listed as such on the Incidents sheet)", o.ResolvedUnacked)
+	}
+	return s
 }
 
 func diagnosticRows(o Stats, channels []ChannelRow) []MetricRow {

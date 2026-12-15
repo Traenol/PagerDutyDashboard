@@ -339,7 +339,7 @@ func ReportWorkbook(d *Drill) ([]byte, error) {
 	activity := sheet{name: "Activity", cols: []string{"Item", "Value"}, rows: [][]any{
 		{"Phases run", r.PhasesRun}, {"EPs run", r.EPsRun}, {"Incidents created", o.Incidents}, {"Failed EPs", o.FailedEPs},
 		{"Total responders notified", o.Responders}, {"Unique responders who acknowledged", o.Ackers}, {"Total notifications", r.Notifications},
-		{"Incidents resolved by responders", o.Resolved}, {"Cleanup failures", r.CleanupFailures}}}
+		{"Incidents resolved by responders", o.Resolved}, {"Of those, resolved without acknowledging", o.ResolvedUnacked}, {"Cleanup failures", r.CleanupFailures}}}
 
 	phases := sheet{name: "Phases", cols: []string{"Phase", "Status", "EPs", "Incidents", "Started", "Review due", "Ended"}}
 	for i, p := range r.Phases {
