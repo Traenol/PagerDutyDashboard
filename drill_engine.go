@@ -615,9 +615,20 @@ func (e *Engine) Rebuild(ctx context.Context, id string) (err error) {
 	e.mu.Lock()
 	d := e.findLocked(id)
 	missing := false
+	needUsers := false
 	if d != nil {
 		for _, ep := range d.Plan.EPs {
 			missing = missing || ep.Path == nil
+		}
+		for _, p := range d.Phases {
+			for _, it := range p.Items {
+				if g := it.Gathered; g != nil {
+					for _, u := range failedNotifyUsers(g.LogEntries) {
+						_, ok := g.Users[u]
+						needUsers = needUsers || !ok
+					}
+				}
+			}
 		}
 	}
 	e.mu.Unlock()
@@ -639,11 +650,43 @@ func (e *Engine) Rebuild(ctx context.Context, id string) (err error) {
 			paths[ep.ID] = pathOf(ep)
 		}
 	}
+	// emails for notification failures gathered before they were kept
+	emails := map[*Item]map[string]string{}
+	if needUsers {
+		c, err := e.client()
+		if err != nil {
+			return err
+		}
+		e.mu.Lock()
+		var items []*Item
+		for _, p := range d.Phases {
+			for _, it := range p.Items {
+				if it.Gathered != nil {
+					items = append(items, it)
+				}
+			}
+		}
+		e.mu.Unlock()
+		for _, it := range items {
+			ids := failedNotifyUsers(it.Gathered.LogEntries)
+			if len(ids) == 0 {
+				continue
+			}
+			m, err := userEmails(ctx, c, ids, it.Gathered.Users)
+			if err != nil {
+				return err
+			}
+			emails[it] = m
+		}
+	}
 	return e.update(d, func() {
 		for _, ep := range d.Plan.EPs {
 			if ep.Path == nil {
 				ep.Path = paths[ep.EPID]
 			}
+		}
+		for it, m := range emails {
+			it.Gathered.Users = m
 		}
 		d.Report = buildReport(d, e.now())
 	})

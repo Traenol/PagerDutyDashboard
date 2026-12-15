@@ -64,6 +64,21 @@ type FailureRow struct {
 	Error       string `json:"error"`
 }
 
+// NotifyFailureRow is one notification PagerDuty could not deliver. Error is
+// the status PagerDuty recorded on the log entry.
+type NotifyFailureRow struct {
+	Phase       int        `json:"phase"`
+	Team        string     `json:"team"`
+	EP          string     `json:"ep"`
+	IncidentID  string     `json:"incident_id"`
+	IncidentURL string     `json:"incident_url"`
+	User        string     `json:"user"`
+	UserEmail   string     `json:"user_email"`
+	Method      string     `json:"method"` // push, sms, phone or email, with the address when PagerDuty gives one
+	Error       string     `json:"error"`
+	At          *time.Time `json:"at"`
+}
+
 type IncidentRow struct {
 	Phase       int        `json:"phase"`
 	Team        string     `json:"team"`
@@ -86,22 +101,23 @@ type IncidentRow struct {
 }
 
 type DrillReport struct {
-	RedBelow        float64        `json:"red_below"`
-	AmberBelow      float64        `json:"amber_below"`
-	GeneratedAt     time.Time      `json:"generated_at"`
-	Overall         Stats          `json:"overall"`
-	PhasesRun       int            `json:"phases_run"`
-	EPsRun          int            `json:"eps_run"`
-	Notifications   int            `json:"notifications"`
-	ByType          map[string]int `json:"by_type"`
-	CleanupFailures int            `json:"cleanup_failures"`
-	Teams           []Stats        `json:"teams"`
-	Phases          []PhaseRow     `json:"phases"`
-	Failures        []FailureRow   `json:"failures"`
-	Incidents       []IncidentRow  `json:"incidents"`
-	Success         []MetricRow    `json:"success"`
-	Diagnostics     []MetricRow    `json:"diagnostics"`
-	Channels        []ChannelRow   `json:"channels"`
+	RedBelow        float64            `json:"red_below"`
+	AmberBelow      float64            `json:"amber_below"`
+	GeneratedAt     time.Time          `json:"generated_at"`
+	Overall         Stats              `json:"overall"`
+	PhasesRun       int                `json:"phases_run"`
+	EPsRun          int                `json:"eps_run"`
+	Notifications   int                `json:"notifications"`
+	ByType          map[string]int     `json:"by_type"`
+	CleanupFailures int                `json:"cleanup_failures"`
+	Teams           []Stats            `json:"teams"`
+	Phases          []PhaseRow         `json:"phases"`
+	Failures        []FailureRow       `json:"failures"`
+	NotifyFailures  []NotifyFailureRow `json:"notify_failures"`
+	Incidents       []IncidentRow      `json:"incidents"`
+	Success         []MetricRow        `json:"success"`
+	Diagnostics     []MetricRow        `json:"diagnostics"`
+	Channels        []ChannelRow       `json:"channels"`
 }
 
 type logEntry struct {
@@ -112,8 +128,9 @@ type logEntry struct {
 	Channel   struct {
 		Type         string `json:"type"`
 		Notification struct {
-			Type   string `json:"type"`
-			Status string `json:"status"`
+			Type    string `json:"type"`
+			Address string `json:"address"`
+			Status  string `json:"status"`
 		} `json:"notification"`
 	} `json:"channel"`
 }
@@ -165,7 +182,7 @@ func sortedKeys[V any](m map[string]V) []string {
 }
 
 func buildReport(d *Drill, now time.Time) *DrillReport {
-	r := &DrillReport{GeneratedAt: now, ByType: map[string]int{}, Teams: []Stats{}, Phases: []PhaseRow{}, Failures: []FailureRow{}, Incidents: []IncidentRow{}}
+	r := &DrillReport{GeneratedAt: now, ByType: map[string]int{}, Teams: []Stats{}, Phases: []PhaseRow{}, Failures: []FailureRow{}, NotifyFailures: []NotifyFailureRow{}, Incidents: []IncidentRow{}}
 	r.RedBelow, r.AmberBelow = d.Config.RedBelow, d.Config.AmberBelow
 	if r.AmberBelow == 0 {
 		r.RedBelow, r.AmberBelow = 60, 95
@@ -294,6 +311,13 @@ func buildReport(d *Drill, now time.Time) *DrillReport {
 						failStatus[k][status]++
 						if le.User != nil {
 							ir.Failed = append(ir.Failed, le.User.Summary+" ("+k+": "+status+")")
+							method := k
+							if a := le.Channel.Notification.Address; a != "" {
+								method += " (" + a + ")"
+							}
+							at := le.CreatedAt
+							r.NotifyFailures = append(r.NotifyFailures, NotifyFailureRow{Phase: p.Number, Team: it.TeamName, EP: it.EPName, IncidentID: it.IncidentID, IncidentURL: ir.URL,
+								User: le.User.Summary, UserEmail: it.Gathered.Users[le.User.ID], Method: method, Error: status, At: &at})
 						}
 					}
 					if le.User != nil {

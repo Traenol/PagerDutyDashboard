@@ -362,6 +362,11 @@ func ReportWorkbook(d *Drill) ([]byte, error) {
 		failures.rows = append(failures.rows, []any{f.Kind, phase, f.Team, f.EP, f.ServiceID, f.ServiceName, f.Error})
 		failures.fill(i, 0, "red")
 	}
+	notify := sheet{name: "Notification failures", cols: []string{"Phase", "Team", "Escalation policy", "Incident ID", "Incident URL", "User", "User email", "Contact method", "Error message", "Time"}}
+	for i, n := range r.NotifyFailures {
+		notify.rows = append(notify.rows, []any{n.Phase, n.Team, n.EP, n.IncidentID, n.IncidentURL, n.User, n.UserEmail, n.Method, n.Error, stamp(n.At)})
+		notify.fill(i, 8, "red")
+	}
 	incidents := sheet{name: "Incidents", cols: []string{"Phase", "Team", "Escalation policy", "Service", "Incident ID", "Incident URL", "Created", "Outcome", "Time to acknowledge (minutes)", "Within 5 minutes", "Level at acknowledgement", "Method", "Failed notifications", "Status at gather", "Users notified", "Notifications", "Acknowledgements", "Escalations", "Resolved by"}}
 	for i, in := range r.Incidents {
 		var level any = ""
@@ -387,7 +392,7 @@ func ReportWorkbook(d *Drill) ([]byte, error) {
 		}
 	}
 
-	sheets := []sheet{overall, diag, teams, channels, incidents, failures, phases, activity}
+	sheets := []sheet{overall, diag, teams, channels, incidents, notify, failures, phases, activity}
 	if sim == nil {
 		return workbook(append(sheets, epUsersSheet(d))...)
 	}

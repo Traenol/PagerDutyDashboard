@@ -55,6 +55,7 @@ func simulate(d *Drill, now time.Time) {
 		ackSum                                                                                                       time.Duration
 		levels                                                                                                       [levelBuckets]int
 		methods                                                                                                      = map[string]int{}
+		emails                                                                                                       = map[string]string{}
 		people                                                                                                       = map[string]string{}
 	)
 	// responders are placeholders: no real person is shown answering or not
@@ -62,6 +63,7 @@ func simulate(d *Drill, now time.Time) {
 		id := fmt.Sprintf("sim-%s-%d", epID, level)
 		if people[id] == "" {
 			people[id] = fmt.Sprintf("Responder %03d", len(people)+1)
+			emails[id] = fmt.Sprintf("responder-%03d@example.invalid", len(people))
 		}
 		return Ref{ID: id, Type: "user_reference", Summary: people[id]}
 	}
@@ -219,7 +221,7 @@ func simulate(d *Drill, now time.Time) {
 			note(scenario, expected)
 			incident, _ := json.Marshal(Incident{ID: it.IncidentID, Status: status, CreatedAt: start})
 			it.IncidentStatus = "resolved"
-			it.Gathered = &Gathered{At: due, Incident: incident, LogEntries: logs}
+			it.Gathered = &Gathered{At: due, Incident: incident, LogEntries: logs, Users: emails}
 		}
 	}
 	d.Status, d.Simulation = "simulated", sim
@@ -252,5 +254,6 @@ func simulate(d *Drill, now time.Time) {
 		got, bad = got+c.Sent, bad+c.Failed
 	}
 	check("Notifications failed", ratio(failed, sent), ratio(bad, got))
+	check("Notification failures listed", fmt.Sprint(failed), fmt.Sprint(len(d.Report.NotifyFailures)))
 	check("Escalations that reached somebody else", ratio(alternate, escalated), ratio(o.Alternate, o.Escalated))
 }

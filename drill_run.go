@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -351,6 +352,48 @@ func (e *Engine) adoptUnrecorded(ctx context.Context, c *Client, d *Drill, p *Ph
 	}
 }
 
+// failedNotifyUsers are the IDs of the users that have a failed notification in logs.
+func failedNotifyUsers(logs []json.RawMessage) []string {
+	seen := map[string]bool{}
+	for _, raw := range logs {
+		var le logEntry
+		if json.Unmarshal(raw, &le) == nil && le.Type == "notify_log_entry" && le.User != nil && notifyFailed(le.Channel.Notification.Status) {
+			seen[le.User.ID] = true
+		}
+	}
+	return sortedKeys(seen)
+}
+
+// userEmails returns the email of each of ids, adding to have. A user PagerDuty
+// does not know is stored with a blank email so that it is not asked for again.
+func userEmails(ctx context.Context, c *Client, ids []string, have map[string]string) (map[string]string, error) {
+	out := map[string]string{}
+	for k, v := range have {
+		out[k] = v
+	}
+	var firstErr error
+	for _, id := range ids {
+		if _, ok := out[id]; ok {
+			continue
+		}
+		var res struct {
+			User User `json:"user"`
+		}
+		switch err := c.get(ctx, "/users/"+url.PathEscape(id), nil, &res); {
+		case err == nil:
+			out[id] = res.User.Email
+		case isNotFound(err):
+			out[id] = ""
+		case firstErr == nil:
+			firstErr = err
+		}
+	}
+	if len(out) == 0 {
+		out = nil
+	}
+	return out, firstErr
+}
+
 func (e *Engine) gather(ctx context.Context, c *Client, d *Drill, p *Phase, it *Item) error {
 	raw, err := c.rawIncident(ctx, it.IncidentID)
 	var logs []json.RawMessage
@@ -363,9 +406,14 @@ func (e *Engine) gather(ctx context.Context, c *Client, d *Drill, p *Phase, it *
 	}
 	var in Incident
 	_ = json.Unmarshal(raw, &in)
+	// emails of the users with a failed notification; a failure here only leaves them blank
+	emails, eerr := userEmails(ctx, c, failedNotifyUsers(logs), nil)
+	if eerr != nil {
+		e.audit(d, p.Number, actorApp, "gather user emails", it.EPName, eerr, it.IncidentID)
+	}
 	return e.update(d, func() {
 		it.GatherDone, it.GatherError = true, ""
-		it.Gathered = &Gathered{At: e.now(), Incident: raw, LogEntries: logs}
+		it.Gathered = &Gathered{At: e.now(), Incident: raw, LogEntries: logs, Users: emails}
 		if in.Status != "" {
 			it.IncidentStatus = in.Status
 		}

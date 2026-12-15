@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -123,7 +124,7 @@ func TestMockDrillWritesNothingAndExports(t *testing.T) {
 		t.Fatal(err)
 	}
 	sheets := strings.Join(f.GetSheetList(), "|")
-	if sheets != "Success metrics|Diagnostic metrics|Team summary|Notification channels|Incidents|Failures|Phases|Activity|Simulation check|Simulation script" {
+	if sheets != "Success metrics|Diagnostic metrics|Team summary|Notification channels|Incidents|Notification failures|Failures|Phases|Activity|Simulation check|Simulation script" {
 		t.Fatal(sheets)
 	}
 	if v, _ := f.GetCellValue("Success metrics", "A1"); !strings.Contains(v, "SIMULATED") {
@@ -161,5 +162,34 @@ func TestRebuildFillsMissingEscalationRules(t *testing.T) {
 		if ep.Path == nil {
 			t.Fatal("rules not filled for", ep.Name)
 		}
+	}
+}
+
+func TestNotificationFailuresListed(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	notify := func(user, kind, addr, status string) json.RawMessage {
+		b, _ := json.Marshal(map[string]any{"type": "notify_log_entry", "created_at": t0,
+			"user":    map[string]any{"id": user, "type": "user_reference", "summary": "Name " + user},
+			"channel": map[string]any{"type": "auto", "notification": map[string]any{"type": kind, "address": addr, "status": status}}})
+		return b
+	}
+	inc, _ := json.Marshal(Incident{ID: "i1", Status: "triggered", CreatedAt: t0, HTMLURL: "https://x/i1"})
+	logs := []json.RawMessage{notify("u1", "sms_notification", "+15550100", "address_not_allowed"), notify("u1", "phone_notification", "+15550100", "success"), notify("u2", "push_notification", "", "error")}
+	d := &Drill{Config: DrillConfig{TeamIDs: []string{"A"}, TeamNames: []string{"A"}},
+		Phases: []*Phase{{Number: 2, StartedAt: &t0, Items: []*Item{{TeamID: "A", TeamName: "A", EPName: "Ep", IncidentID: "i1",
+			Gathered: &Gathered{Incident: inc, LogEntries: logs, Users: map[string]string{"u1": "u1@example.com"}}}}}}}
+	r := buildReport(d, t0)
+	if len(r.NotifyFailures) != 2 {
+		t.Fatalf("%+v", r.NotifyFailures)
+	}
+	a, b := r.NotifyFailures[0], r.NotifyFailures[1]
+	if a.Phase != 2 || a.EP != "Ep" || a.IncidentID != "i1" || a.User != "Name u1" || a.UserEmail != "u1@example.com" || a.Method != "sms (+15550100)" || a.Error != "address_not_allowed" {
+		t.Fatalf("%+v", a)
+	}
+	if b.UserEmail != "" || b.Method != "push" || b.Error != "error" {
+		t.Fatalf("%+v", b)
+	}
+	if got := failedNotifyUsers(logs); !reflect.DeepEqual(got, []string{"u1", "u2"}) {
+		t.Fatal(got)
 	}
 }

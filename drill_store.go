@@ -110,6 +110,9 @@ type Gathered struct {
 	At         time.Time         `json:"at"`
 	Incident   json.RawMessage   `json:"incident"`
 	LogEntries []json.RawMessage `json:"log_entries"`
+	// Users maps the ID of each user with a failed notification to their email
+	// (blank if PagerDuty has no such user). A key that is present is not fetched again.
+	Users map[string]string `json:"users,omitempty"`
 }
 
 type Item struct {

@@ -225,6 +225,8 @@
           chip(t, 'unanswered', pct(t.pct_unanswered)), chip(t, 'effective', pct(t.pct_effective)), count(t.failed_eps), t.fail_reasons.map(esc).join('<br>')]))}
       <p class="muted">${o.incidents} incidents created · ${o.responders} responders notified · ${o.ackers} acknowledged at least one · ${r.eps_run} EPs run in ${r.phases_run} phases · ${r.cleanup_failures} cleanup failures</p>
       <h4>Phases</h4>${phaseList}
+      <h4>Notification failures</h4>${(r.notify_failures || []).length ? table(['Phase', 'Team', 'Escalation policy', 'Incident', 'User', 'User email', 'Contact method', 'Error message'],
+        r.notify_failures.map(n => [n.phase, esc(n.team), esc(n.ep), n.incident_url ? `<a href="${esc(n.incident_url)}" target="_blank" rel="noopener">${esc(n.incident_id)}</a>` : esc(n.incident_id), esc(n.user), esc(n.user_email), esc(n.method), `<span class="err">${esc(n.error)}</span>`])) : '<p class="muted">None.</p>'}
       <h4>Failures</h4>${table(['Kind', 'Phase', 'Team', 'Escalation policy', 'Service ID', 'Service', 'Error'],
         r.failures.map(f => [esc(f.kind), f.phase || 'plan', esc(f.team), esc(f.ep), esc(f.service_id), esc(f.service_name), `<span class="err">${esc(f.error)}</span>`]))}</div>`;
   }
