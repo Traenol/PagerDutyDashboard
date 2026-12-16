@@ -173,6 +173,10 @@ func (e *Engine) register(mux *http.ServeMux) {
 		reply(w, ok, e.Discard())
 	})
 	post("start", func(w http.ResponseWriter, r *http.Request, b drillBody) {
+		if b.Late {
+			reply(w, ok, e.StartPhaseLate(r.Context()))
+			return
+		}
 		reply(w, ok, e.StartPhase(r.Context()))
 	})
 	post("end", func(w http.ResponseWriter, r *http.Request, b drillBody) {
@@ -220,4 +224,5 @@ type drillBody struct {
 	Action  string   `json:"action"` // overlap decision
 	EPIDs   []string `json:"ep_ids"`
 	Phase   int      `json:"phase"` // move: the phase to put the policy in; 0 leaves it out
+	Late    bool     `json:"late"`  // start: begin a phase whose slot was missed
 }

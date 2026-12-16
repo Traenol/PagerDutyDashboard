@@ -148,6 +148,7 @@ type Phase struct {
 	// scheduled drills: the phase may be started from PlannedStart until StartBy
 	PlannedStart *time.Time `json:"planned_start,omitempty"`
 	StartBy      *time.Time `json:"start_by,omitempty"`
+	LateStart    bool       `json:"late_start,omitempty"` // started after StartBy by operator override
 	// Overlaps accepted in the plan, kept for this phase once it starts
 	Overlaps    []Overlap  `json:"overlaps,omitempty"`
 	Items       []*Item    `json:"items"`

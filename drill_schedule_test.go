@@ -165,3 +165,46 @@ func TestScheduledDrillStartsOnlyInItsSlot(t *testing.T) {
 	now = day(5, 9, 10)
 	start(t, e)
 }
+
+func TestMissedSlotCanStartLate(t *testing.T) {
+	m := twoEPs(t)
+	e := testEngine(t, m, t.TempDir())
+	now := day(1, 8, 0)
+	e.now = func() time.Time { return now }
+	req := testRequest
+	req.Schedule = &Schedule{Mode: ScheduleExact, StartDate: "01-04-2027", EndDate: "01-04-2027", Windows: []string{"01-04-2027 09:00-11:00"}}
+	ctx := context.Background()
+	if err := e.CreatePlan(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	d := e.active()
+	if err := e.Approve(d.Plan.Seed, true); err != nil {
+		t.Fatal(err)
+	}
+	// the override is for a missed slot only: a slot not open yet still waits
+	now = day(4, 8, 59)
+	if err := e.StartPhaseLate(ctx); err == nil || m.writes() != 0 {
+		t.Fatal("started before the slot opened")
+	}
+	now = day(4, 9, 31)
+	if err := e.StartPhase(ctx); err == nil {
+		t.Fatal("a normal start must still refuse a missed slot")
+	}
+	if err := e.StartPhaseLate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !d.Phases[0].LateStart || d.Phases[0].StartedAt == nil || !d.Phases[0].StartedAt.Equal(now) || d.Status != StatusApproved {
+		t.Fatalf("%+v %s", d.Phases[0], d.Status)
+	}
+	a, err := e.store.AuditEntries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, x := range a {
+		found = found || (x.Action == "phase start" && strings.Contains(x.Detail, "started late"))
+	}
+	if !found {
+		t.Fatal("the late start was not audited")
+	}
+}

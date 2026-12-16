@@ -873,7 +873,14 @@ func (e *Engine) replan(ctx context.Context, d *Drill, action string, schedule *
 
 // StartPhase runs the next planned phase. Once a plan is approved, on-calls are
 // not checked again: responders are told they may get several pages at once.
-func (e *Engine) StartPhase(ctx context.Context) (err error) {
+func (e *Engine) StartPhase(ctx context.Context) error { return e.startPhase(ctx, false) }
+
+// StartPhaseLate starts the next phase even though its slot was missed, instead
+// of re-planning. Only a missed slot is overridden: a phase that is not open
+// yet still waits. The drill stays approved and the later phases keep their slots.
+func (e *Engine) StartPhaseLate(ctx context.Context) error { return e.startPhase(ctx, true) }
+
+func (e *Engine) startPhase(ctx context.Context, late bool) (err error) {
 	d, done, err := e.begin()
 	if err != nil {
 		return err
@@ -894,8 +901,12 @@ func (e *Engine) StartPhase(ctx context.Context) (err error) {
 			e.audit(d, p.Number, e.actor, "phase start", "", err, "")
 		}
 	}()
+	overridden := false
 	if err := inSlot(p, e.now()); err != nil {
-		return err
+		if !late || p.StartBy == nil || !e.now().After(*p.StartBy) {
+			return err
+		}
+		overridden = true // the slot was missed and the operator chose to start anyway
 	}
 	c, err := e.client()
 	if err != nil {
@@ -918,6 +929,7 @@ func (e *Engine) StartPhase(ctx context.Context) (err error) {
 			}
 		}
 		p.StartedAt, d.Error = &now, ""
+		p.LateStart = overridden
 		p.Status = PhaseCreating
 		if len(p.Items) == 0 {
 			p.Status, p.EndedAt = PhaseDone, &now
@@ -928,7 +940,11 @@ func (e *Engine) StartPhase(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	e.audit(d, p.Number, e.actor, "phase start", "", nil, fmt.Sprintf("%d escalation policies", len(p.Items)))
+	detail := fmt.Sprintf("%d escalation policies", len(p.Items))
+	if overridden {
+		detail += fmt.Sprintf("; started late, the slot ended %s", stamp(p.StartBy))
+	}
+	e.audit(d, p.Number, e.actor, "phase start", "", nil, detail)
 	if len(p.Items) > 0 {
 		e.startRunner(d)
 	}
