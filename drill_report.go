@@ -82,6 +82,7 @@ type NotifyFailureRow struct {
 type IncidentRow struct {
 	Phase       int        `json:"phase"`
 	Team        string     `json:"team"`
+	EPID        string     `json:"ep_id"`
 	EP          string     `json:"ep"`
 	Service     string     `json:"service"`
 	IncidentID  string     `json:"incident_id"`
@@ -210,6 +211,7 @@ func buildReport(d *Drill, now time.Time) *DrillReport {
 		}
 		r.Failures = append(r.Failures, FailureRow{Kind: "failed EP", Phase: phase, Team: teamName, EP: ep, Error: reason})
 	}
+	testedEPs := map[string]bool{}
 	channels := map[string]*ChannelRow{}
 	reached := map[string]map[string]bool{}
 	failStatus := map[string]map[string]int{}
@@ -252,10 +254,15 @@ func buildReport(d *Drill, now time.Time) *DrillReport {
 			r.EPsRun++
 			counted := []*tally{all, team(it.TeamID, it.TeamName)}
 			for _, t := range counted {
-				t.Incidents++
-				t.Tested++
+				t.Incidents++ // every attempt counts, also a policy that ran again
 			}
-			ir := IncidentRow{Phase: p.Number, Team: it.TeamName, EP: it.EPName, Service: it.ServiceName, IncidentID: it.IncidentID, URL: it.IncidentURL,
+			if !testedEPs[it.EPID] { // coverage counts each policy once
+				testedEPs[it.EPID] = true
+				for _, t := range counted {
+					t.Tested++
+				}
+			}
+			ir := IncidentRow{Phase: p.Number, Team: it.TeamName, EPID: it.EPID, EP: it.EPName, Service: it.ServiceName, IncidentID: it.IncidentID, URL: it.IncidentURL,
 				CreatedAt: it.FiredAt, Notified: []string{}, Acks: []string{}, Failed: []string{}}
 			if it.Gathered == nil {
 				ir.Status = "not gathered"

@@ -129,6 +129,8 @@
       if (d.status === 'approved') buttons = btn('start', next ? `Start phase ${next.number}` : 'Start phase', 'act', off || !!running || !next || slot === 'early' || slot === 'missed') + ((slot === 'missed' || slot === 'early') && !running && next ? btn('start-late', `Start phase ${next.number} now`, 'act', off) : '') + btn('replan', 'Re-plan remaining phases', 'sec', off || !!running || !next);
       if (d.status !== 'planning' && (ran || d.status === 'approved')) buttons += btn('end', 'End drill', 'sec', off);
     }
+    if (!dry && !st.active_id && d.status === 'ended') buttons += btn('add-phases', 'Add phases…', 'act', busy) + btn('scope', 'Check scope', 'sec', busy);
+    if (live && !running && (d.status === 'approved' || d.status === 'awaiting approval')) buttons += btn('scope', 'Check scope', 'sec', off);
     buttons += btn('x-plan', 'Export plan');
     if (!dry) buttons += btn('x-report', 'Export report') + btn('rebuild', 'Rebuild report', 'sec', off || !!running);
     if (sim) buttons += btn('x-report', 'Export simulated report', 'act');
@@ -299,6 +301,55 @@
       const p = d.phases.find(p => p.status === 'waiting');
       if (!p) return;
       if (await ask(`End phase ${p.number} early?`, `<p><b>The wait for responders ends now.</b> The phase is reviewed, its incidents are resolved and its services removed straight away, as they would be when the timer ran out (${esc(when(p.review_due_at))}).</p><p>Responders who have not yet acknowledged show as not reached in the report, and this cannot be undone. The next phase can then be started early.</p>`, [['yes', 'End phase now', 'act']]) === 'yes') call('review-now');
+    },
+    async scope(d) {
+      const r = await call('scope', { id: d.id });
+      if (!r) return;
+      const rows = l => `<ul>${l.map(x => `<li>${esc(x.name)} <small>(${esc(x.team)})</small></li>`).join('')}</ul>`;
+      const gone = r.remove || [], kept = r.keep || [];
+      const html = (gone.length ? `<p><b>${gone.length} escalation ${gone.length === 1 ? 'policy has' : 'policies have'} left the selected teams and ${gone.length === 1 ? 'was' : 'were'} never tested.</b> ${gone.length === 1 ? 'It' : 'They'} will no longer be paged or counted towards coverage.</p>${rows(gone)}` : '<p>Every untested policy in the plan is still in the selected teams.</p>') +
+        (kept.length ? `<p>${kept.length} no longer in scope but already tested, so ${kept.length === 1 ? 'its' : 'their'} results stay:</p>${rows(kept)}` : '') +
+        (gone.length && d.status === 'approved' ? '<p>Removing a policy from an unrun phase of an approved plan means the plan must be approved again.</p>' : '');
+      if (!gone.length) { await ask('Scope check', html, []); return; }
+      if (await ask('Scope check', html, [['yes', 'Remove from the plan', 'act']]) === 'yes') call('scope', { id: d.id, apply: true });
+    },
+    async 'add-phases'(d) {
+      // the latest result per policy, from the report
+      const last = {};
+      ((d.report && d.report.incidents) || []).forEach(i => { const k = i.ep_id || i.ep; if (!last[k] || i.phase >= last[k].phase) last[k] = i; }); // reports from before ep_id was added match by name
+      const cat = ep => {
+        const i = last[ep.ep_id] || last[ep.name];
+        if (!i) return ['none', ep.fail_reason || 'not tested'];
+        return ['acknowledged', 'resolved without acknowledgement'].includes(i.outcome) ? ['answered', i.outcome] : ['unanswered', i.outcome || 'no answer'];
+      };
+      const eps = (d.plan.eps || []).map(ep => ({ ep, c: cat(ep) }));
+      const n = k => eps.filter(x => x.c[0] === k).length;
+      const list = eps.map((x, k) => `<label class="check"><input type="checkbox" data-ep="${esc(x.ep.ep_id)}" data-cat="${x.c[0]}"> ${esc(x.ep.name)} <small>${esc(x.ep.team_name)} · ${esc(x.c[1])}</small></label>`).join('');
+      const days = [['Sun', 0], ['Mon', 1], ['Tue', 2], ['Wed', 3], ['Thu', 4], ['Fri', 5], ['Sat', 6]].map(([t, v]) => `<label class="check day"><input type="checkbox" value="${v}" ${v > 0 && v < 6 ? 'checked' : ''}> ${t}</label>`).join('');
+      const html = `<p>Choose the policies to page again. The earlier phases and their results stay; this adds new phases to the same drill and every incident counts in the numbers (coverage counts each policy once). Phases that never ran are replaced, and unchosen policies from them are left out. The plan must be approved again.</p>
+        <p><button type="button" class="sec" data-pick="unanswered">Unanswered (${n('unanswered')})</button> <button type="button" class="sec" data-pick="none">Not tested (${n('none')})</button> <button type="button" class="sec" data-pick="">Clear</button></p>
+        <div class="tw" style="max-height:240px;overflow:auto" id="a-eps">${list || '<span class="muted">No policies in this drill.</span>'}</div>
+        <label for="a-mode">Schedule <small>(dates and times use the Settings time zone)</small></label>
+        <select id="a-mode"><option value="">No schedule: start phases at any time</option><option value="24x7">24x7 between two dates</option><option value="weekly">Chosen weekdays and hours</option><option value="exact">Exact windows</option></select>
+        <div id="a-sched" class="hide"><div class="row"><div><label for="a-sdate">Start date (MM-DD-YYYY)</label><input type="text" id="a-sdate"></div><div><label for="a-edate">End date (MM-DD-YYYY, inclusive)</label><input type="text" id="a-edate"></div></div>
+        <div id="a-weekly" class="hide"><label>Days</label><div id="a-days">${days}</div><label for="a-ranges">Time ranges <small>(one per line, HH:MM-HH:MM, at least 90 minutes)</small></label><textarea id="a-ranges" style="min-height:60px">09:00-17:00</textarea></div>
+        <div id="a-exact" class="hide"><label for="a-windows">Windows <small>(one per line: MM-DD-YYYY HH:MM-HH:MM, at least 90 minutes)</small></label><textarea id="a-windows"></textarea></div></div>`;
+      const dlg = $('d-dialog');
+      const shown = ask('Add phases to this drill', html, [['yes', 'Add phases', 'act']]);
+      const sync = () => {
+        const m = $('a-mode').value;
+        $('a-sched').classList.toggle('hide', !m);
+        $('a-weekly').classList.toggle('hide', m !== 'weekly');
+        $('a-exact').classList.toggle('hide', m !== 'exact');
+      };
+      $('a-mode').onchange = sync;
+      dlg.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => dlg.querySelectorAll('#a-eps input').forEach(i => i.checked = !!b.dataset.pick && i.dataset.cat === b.dataset.pick));
+      if (await shown !== 'yes') return;
+      const ids = [...dlg.querySelectorAll('#a-eps input:checked')].map(i => i.dataset.ep);
+      if (!ids.length) { fail('Choose at least one escalation policy.'); return; }
+      const mode = $('a-mode').value;
+      const sc = { mode, start_date: $('a-sdate').value.trim(), end_date: $('a-edate').value.trim(), days: [...document.querySelectorAll('#a-days input:checked')].map(i => +i.value), ranges: lineList('a-ranges'), windows: lineList('a-windows') };
+      call('add-phases', { id: d.id, ep_ids: ids, schedule: sc });
     },
     async replan(d) {
       const s = d.config.schedule;

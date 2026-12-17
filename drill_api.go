@@ -166,6 +166,13 @@ func (e *Engine) register(mux *http.ServeMux) {
 		}
 		reply(w, ok, e.MoveEP(r.Context(), b.EPIDs[0], b.Phase))
 	})
+	post("add-phases", func(w http.ResponseWriter, r *http.Request, b drillBody) {
+		reply(w, ok, e.AddPhases(r.Context(), b.ID, b.EPIDs, b.Schedule))
+	})
+	post("scope", func(w http.ResponseWriter, r *http.Request, b drillBody) {
+		res, err := e.CheckScope(r.Context(), b.ID, b.Apply)
+		reply(w, res, err)
+	})
 	post("overlap", func(w http.ResponseWriter, r *http.Request, b drillBody) {
 		reply(w, ok, e.SetOverlap(b.Action, b.EPIDs))
 	})
@@ -233,4 +240,5 @@ type drillBody struct {
 	Phase   int      `json:"phase"` // move: the phase to put the policy in; 0 leaves it out
 	Late    bool     `json:"late"`  // start: begin a phase whose slot was missed
 	Early   bool     `json:"early"` // start: begin a phase before its slot opens
+	Apply   bool     `json:"apply"` // scope: remove what was found, not just list it
 }

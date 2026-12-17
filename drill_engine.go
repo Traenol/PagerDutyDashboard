@@ -837,7 +837,7 @@ func (e *Engine) replan(ctx context.Context, d *Drill, action string, schedule *
 			case !unrun[old.EPID]:
 				keep = append(keep, &cp)
 			case byID[old.EPID] == nil:
-				cp.FailReason, cp.Phase = "escalation policy no longer exists for the selected teams", 0
+				cp.FailReason, cp.Phase = reasonOutOfScope, 0
 				keep = append(keep, &cp)
 			default:
 				todo = append(todo, byID[old.EPID])
