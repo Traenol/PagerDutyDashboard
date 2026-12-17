@@ -543,3 +543,41 @@ func TestMetrics(t *testing.T) {
 		t.Fatalf("overall: %+v %v", o, r.ByType)
 	}
 }
+
+func TestReviewNowEndsARunningPhaseEarly(t *testing.T) {
+	m := twoEPs(t)
+	e := testEngine(t, m, t.TempDir())
+	e.wait = time.Hour
+	d := approved(t, e)
+	if e.ReviewNow() == nil {
+		t.Fatal("ended a phase that is not running")
+	}
+	start(t, e)
+	until(t, e, "waiting", func() bool { return d.Phases[0].Status == PhaseWaiting })
+	if err := e.ReviewNow(); err != nil {
+		t.Fatal(err)
+	}
+	until(t, e, "done", func() bool { return d.Phases[0].Status == PhaseDone })
+	if len(m.services) != 0 || d.Report == nil || !d.Phases[0].Reported {
+		t.Fatal(len(m.services), d.Report != nil)
+	}
+	if d.Status != StatusApproved || d.Ending != "" {
+		t.Fatal("the drill itself must not end:", d.Status, d.Ending)
+	}
+	if e.ReviewNow() == nil {
+		t.Fatal("ended a phase twice")
+	}
+	a, err := e.store.AuditEntries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, x := range a {
+		if x.Action == "phase end early" && x.Result == "ok" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatal("audit entries:", n)
+	}
+}

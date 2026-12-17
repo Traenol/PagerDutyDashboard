@@ -208,3 +208,34 @@ func TestMissedSlotCanStartLate(t *testing.T) {
 		t.Fatal("the late start was not audited")
 	}
 }
+
+func TestEarlyStartOnlyBeforeTheSlot(t *testing.T) {
+	m := twoEPs(t)
+	e := testEngine(t, m, t.TempDir())
+	now := day(1, 8, 0)
+	e.now = func() time.Time { return now }
+	req := testRequest
+	req.Schedule = &Schedule{Mode: ScheduleExact, StartDate: "01-04-2027", EndDate: "01-04-2027", Windows: []string{"01-04-2027 09:00-11:00"}}
+	ctx := context.Background()
+	if err := e.CreatePlan(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	d := e.active()
+	if err := e.Approve(d.Plan.Seed, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.StartPhase(ctx); err == nil {
+		t.Fatal("a normal start must still wait for the slot")
+	}
+	now = day(4, 9, 31) // missed: the early override does not apply
+	if err := e.StartPhaseEarly(ctx); err == nil || m.writes() != 0 {
+		t.Fatal("early override started a missed slot")
+	}
+	now = day(4, 8, 30)
+	if err := e.StartPhaseEarly(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !d.Phases[0].EarlyStart || d.Phases[0].LateStart || d.Status != StatusApproved {
+		t.Fatalf("%+v %s", d.Phases[0], d.Status)
+	}
+}

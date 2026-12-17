@@ -873,14 +873,52 @@ func (e *Engine) replan(ctx context.Context, d *Drill, action string, schedule *
 
 // StartPhase runs the next planned phase. Once a plan is approved, on-calls are
 // not checked again: responders are told they may get several pages at once.
-func (e *Engine) StartPhase(ctx context.Context) error { return e.startPhase(ctx, false) }
+func (e *Engine) StartPhase(ctx context.Context) error { return e.startPhase(ctx, "") }
 
 // StartPhaseLate starts the next phase even though its slot was missed, instead
 // of re-planning. Only a missed slot is overridden: a phase that is not open
 // yet still waits. The drill stays approved and the later phases keep their slots.
-func (e *Engine) StartPhaseLate(ctx context.Context) error { return e.startPhase(ctx, true) }
+func (e *Engine) StartPhaseLate(ctx context.Context) error { return e.startPhase(ctx, "late") }
 
-func (e *Engine) startPhase(ctx context.Context, late bool) (err error) {
+// StartPhaseEarly starts the next phase before its slot opens, for example right
+// after the previous phase was ended early. Only a slot that is not open yet is
+// overridden. On-calls are not checked again, so the people paged are whoever is
+// on call now, not necessarily those the plan counted on for the slot.
+func (e *Engine) StartPhaseEarly(ctx context.Context) error { return e.startPhase(ctx, "early") }
+
+// ReviewNow ends the running phase early: the wait is cut short and the phase
+// is reviewed, resolved and cleaned up now, as it would have been when the
+// 90 minutes were up. Responders who had not yet acted show as not reached.
+func (e *Engine) ReviewNow() (err error) {
+	d, done, err := e.begin()
+	if err != nil {
+		return err
+	}
+	defer done()
+	e.mu.Lock()
+	p := d.runningPhase()
+	ending := d.Ending
+	e.mu.Unlock()
+	if p == nil {
+		return errors.New("no phase is running")
+	}
+	defer func() { e.audit(d, p.Number, e.actor, "phase end early", "", err, "") }()
+	switch {
+	case ending != "":
+		return errors.New("the drill is already ending")
+	case p.Status == PhaseCreating:
+		return errors.New("the phase is still creating its services and incidents: wait until it is waiting for responders")
+	case p.Status == PhaseReviewing:
+		return errors.New("the phase is already being reviewed")
+	}
+	if err := e.update(d, func() { p.ReviewNow = true }); err != nil {
+		return err
+	}
+	e.startRunner(d) // wakes the runner out of its wait
+	return nil
+}
+
+func (e *Engine) startPhase(ctx context.Context, override string) (err error) {
 	d, done, err := e.begin()
 	if err != nil {
 		return err
@@ -901,12 +939,14 @@ func (e *Engine) startPhase(ctx context.Context, late bool) (err error) {
 			e.audit(d, p.Number, e.actor, "phase start", "", err, "")
 		}
 	}()
-	overridden := false
+	overridden := ""
 	if err := inSlot(p, e.now()); err != nil {
-		if !late || p.StartBy == nil || !e.now().After(*p.StartBy) {
+		missed := p.StartBy != nil && e.now().After(*p.StartBy)
+		early := p.PlannedStart != nil && e.now().Before(*p.PlannedStart)
+		if !(override == "late" && missed) && !(override == "early" && early) {
 			return err
 		}
-		overridden = true // the slot was missed and the operator chose to start anyway
+		overridden = override // the operator chose to start outside the slot
 	}
 	c, err := e.client()
 	if err != nil {
@@ -929,7 +969,7 @@ func (e *Engine) startPhase(ctx context.Context, late bool) (err error) {
 			}
 		}
 		p.StartedAt, d.Error = &now, ""
-		p.LateStart = overridden
+		p.LateStart, p.EarlyStart = overridden == "late", overridden == "early"
 		p.Status = PhaseCreating
 		if len(p.Items) == 0 {
 			p.Status, p.EndedAt = PhaseDone, &now
@@ -941,8 +981,11 @@ func (e *Engine) startPhase(ctx context.Context, late bool) (err error) {
 		return err
 	}
 	detail := fmt.Sprintf("%d escalation policies", len(p.Items))
-	if overridden {
+	switch overridden {
+	case "late":
 		detail += fmt.Sprintf("; started late, the slot ended %s", stamp(p.StartBy))
+	case "early":
+		detail += fmt.Sprintf("; started early, the slot opens %s", stamp(p.PlannedStart))
 	}
 	e.audit(d, p.Number, e.actor, "phase start", "", nil, detail)
 	if len(p.Items) > 0 {

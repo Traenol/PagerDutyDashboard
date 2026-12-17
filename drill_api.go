@@ -177,7 +177,14 @@ func (e *Engine) register(mux *http.ServeMux) {
 			reply(w, ok, e.StartPhaseLate(r.Context()))
 			return
 		}
+		if b.Early {
+			reply(w, ok, e.StartPhaseEarly(r.Context()))
+			return
+		}
 		reply(w, ok, e.StartPhase(r.Context()))
+	})
+	post("review-now", func(w http.ResponseWriter, r *http.Request, _ drillBody) {
+		reply(w, ok, e.ReviewNow())
 	})
 	post("end", func(w http.ResponseWriter, r *http.Request, b drillBody) {
 		reply(w, ok, e.End(b.Mode))
@@ -225,4 +232,5 @@ type drillBody struct {
 	EPIDs   []string `json:"ep_ids"`
 	Phase   int      `json:"phase"` // move: the phase to put the policy in; 0 leaves it out
 	Late    bool     `json:"late"`  // start: begin a phase whose slot was missed
+	Early   bool     `json:"early"` // start: begin a phase before its slot opens
 }

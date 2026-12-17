@@ -126,7 +126,7 @@
     if (dry) buttons = btn('close-dry', sim ? 'Close mock drill' : 'Close dry run');
     else if (live) {
       if (d.status === 'awaiting approval') buttons = btn('approve', 'Approve plan', 'act', off || pendingOverlaps > 0) + (d.config.imported_from ? '' : btn('regenerate', 'Regenerate', 'sec', off)) + (ran ? '' : btn('discard', 'Discard', 'sec', off));
-      if (d.status === 'approved') buttons = btn('start', next ? `Start phase ${next.number}` : 'Start phase', 'act', off || !!running || !next || slot === 'early' || slot === 'missed') + (slot === 'missed' && !running && next ? btn('start-late', `Start phase ${next.number} now`, 'act', off) : '') + btn('replan', 'Re-plan remaining phases', 'sec', off || !!running || !next);
+      if (d.status === 'approved') buttons = btn('start', next ? `Start phase ${next.number}` : 'Start phase', 'act', off || !!running || !next || slot === 'early' || slot === 'missed') + ((slot === 'missed' || slot === 'early') && !running && next ? btn('start-late', `Start phase ${next.number} now`, 'act', off) : '') + btn('replan', 'Re-plan remaining phases', 'sec', off || !!running || !next);
       if (d.status !== 'planning' && (ran || d.status === 'approved')) buttons += btn('end', 'End drill', 'sec', off);
     }
     buttons += btn('x-plan', 'Export plan');
@@ -138,7 +138,7 @@
       <div class="muted">Phases: ${d.config.phase_count ? `exactly ${d.config.phase_count}, spread evenly` : 'as few as possible'} · up to ${d.config.phase_size || st.phase_size} policies per phase</div>
       ${d.config.imported_from ? `<div class="muted">Imported from ${esc(d.config.imported_from)}: only the escalation policies in that file are drilled.</div>` : ''}
       ${d.config.schedule ? `<div class="muted">Schedule: ${esc(scheduleText(d.config.schedule))}</div>` : ''}
-      ${live && !running && next && next.planned_start ? `<div class="${slot === 'missed' ? 'err' : ''}">Next: phase ${next.number}, planned ${esc(planned(next))}, start by ${esc(when(next.start_by))}${slot === 'missed' ? ' — this slot was missed. Start it now anyway, or re-plan the remaining phases.' : slot === 'open' ? ' — open now' : ' — not open yet'}</div>` : ''}
+      ${live && !running && next && next.planned_start ? `<div class="${slot === 'missed' ? 'err' : ''}">Next: phase ${next.number}, planned ${esc(planned(next))}, start by ${esc(when(next.start_by))}${slot === 'missed' ? ' — this slot was missed. Start it now anyway, or re-plan the remaining phases.' : slot === 'open' ? ' — open now' : ' — not open yet (it can be started early)'}</div>` : ''}
       ${live && d.status === 'awaiting approval' && pendingOverlaps ? `<div class="err">${pendingOverlaps === 1 ? '1 overlap needs' : pendingOverlaps + ' overlaps need'} a decision before the plan can be approved (see Overlaps below).</div>` : ''}
       ${d.end_note ? `<div>${esc(d.end_note)}</div>` : ''}${d.error ? `<div class="err">Problem: ${esc(d.error)}</div>` : ''}
       ${busy ? '<div class="muted">Working…</div>' : ''}<p class="btns">${buttons}</p></div>`;
@@ -199,7 +199,7 @@
     const items = p.items || [];
     return `<div class="box"><h3 style="margin-top:0">Phase ${p.number} — ${esc(p.status)}</h3>
       <p>${items.length} escalation policies selected · ${items.filter(i => i.incident_id).length} incidents created ·
-      ${p.status === 'waiting' ? `<b id="d-clock" data-due="${esc(p.review_due_at)}"></b> until review (${esc(when(p.review_due_at))})` : p.status === 'reviewing' ? 'review in progress' : 'creating services and incidents'}</p>
+      ${p.status === 'waiting' && d.id === st.active_id && !dry ? btn('review-now', 'End this phase now', 'sec', busy || !!d.ending) + ' ' : ''}${p.status === 'waiting' ? `<b id="d-clock" data-due="${esc(p.review_due_at)}"></b> until review (${esc(when(p.review_due_at))})` : p.status === 'reviewing' ? 'review in progress' : 'creating services and incidents'}</p>
       ${table(['Escalation policy', 'Team', 'Service', 'Incident', 'Status', 'Problems'], items.map(i => [esc(i.ep_name), esc(i.team_name),
         link(i.service_url, i.service_id ? i.service_name : '—'), link(i.incident_url, i.incident_id || '—'), esc(i.incident_status || '—'),
         `<span class="err">${esc([i.create_error, i.gather_error, i.resolve_error, i.cleanup_error].filter(Boolean).join('; '))}</span>`]))}</div>`;
@@ -291,7 +291,14 @@
     },
     async 'start-late'(d) {
       const p = d.phases.find(p => p.status === 'pending');
-      if (await ask(`Start phase ${p.number} now, after its slot?`, `<p><b>This phase should have started by ${esc(when(p.start_by))}. ${p.ep_ids.length} escalation policies will be paged now.</b></p><p>The plan is not re-planned: the same policies are paged, but whoever is on call now gets the pages, and on-calls are not checked again. Later phases keep their own slots, and this phase has to finish first (about 90 minutes).</p>`, [['yes', 'Start late and page', 'act']]) === 'yes') call('start', { late: true });
+      const early = slotState(p) === 'early';
+      const why = early ? `This phase is planned for ${esc(when(p.planned_start))}.` : `This phase should have started by ${esc(when(p.start_by))}.`;
+      if (await ask(`Start phase ${p.number} now, ${early ? 'before' : 'after'} its slot?`, `<p><b>${why} ${p.ep_ids.length} escalation policies will be paged now.</b></p><p>The plan is not re-planned: the same policies are paged, but whoever is on call now gets the pages, and on-calls are not checked again. Later phases keep their own slots${early ? '' : ', and this phase has to finish first (about 90 minutes)'}.</p>`, [['yes', early ? 'Start early and page' : 'Start late and page', 'act']]) === 'yes') call('start', early ? { early: true } : { late: true });
+    },
+    async 'review-now'(d) {
+      const p = d.phases.find(p => p.status === 'waiting');
+      if (!p) return;
+      if (await ask(`End phase ${p.number} early?`, `<p><b>The wait for responders ends now.</b> The phase is reviewed, its incidents are resolved and its services removed straight away, as they would be when the timer ran out (${esc(when(p.review_due_at))}).</p><p>Responders who have not yet acknowledged show as not reached in the report, and this cannot be undone. The next phase can then be started early.</p>`, [['yes', 'End phase now', 'act']]) === 'yes') call('review-now');
     },
     async replan(d) {
       const s = d.config.schedule;
