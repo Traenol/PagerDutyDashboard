@@ -25,6 +25,9 @@ var indexHTML []byte
 //go:embed web/drill.js
 var drillJS []byte
 
+//go:embed web/health.js
+var healthJS []byte
+
 type job struct {
 	mu      sync.Mutex
 	running bool
@@ -40,12 +43,16 @@ func (j *job) logf(s string) {
 }
 
 type app struct {
-	drill   *Engine
-	reviews *ReviewStore
-	history *HistoryStore
-	store   *Store
-	env     map[string]string
-	job     job
+	drill      *Engine
+	reviews    *ReviewStore
+	history    *HistoryStore
+	store      *Store
+	snow       *SNowStore
+	health     healthJob
+	healthHist *HealthHistory
+	pdBase     string
+	env        map[string]string
+	job        job
 }
 
 func (a *app) apiKey() string {
@@ -341,6 +348,7 @@ func (a *app) routes() http.Handler {
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		_, _ = w.Write(drillJS)
 	})
+	a.registerHealth(mux)
 	if a.drill != nil {
 		a.drill.register(mux)
 	}
@@ -364,7 +372,12 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	a := &app{store: NewStore("settings.json"), env: env, reviews: reviews, history: history}
+	healthHist, err := NewHealthHistory("health_history.json")
+	if err != nil {
+		log.Fatal(err)
+	}
+	a := &app{store: NewStore("settings.json"), env: env, reviews: reviews, history: history, snow: NewSNowStore("servicenow.json"), healthHist: healthHist}
+	a.loadLastHealth()
 	addr := "127.0.0.1:" + port
 	// take the port first: a second copy must not resume and run the same drill
 	ln, err := net.Listen("tcp", addr)

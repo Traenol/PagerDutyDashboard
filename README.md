@@ -30,6 +30,21 @@ Put a `manager_list.csv` exported from ServiceNow next to the program (the exe's
 
 When the file exists it supplies every "Manager emails" column in the report and the export (a team can have several rows/managers). A team missing from the file gets an empty manager field. When the file does not exist, the PagerDuty team members with the team role of manager are used instead. The file is git-ignored. Team Readiness still checks for a PagerDuty team-role manager.
 
+## Health
+
+The **Health** tab checks the whole PagerDuty account (it ignores the team lists in Settings) and, when ServiceNow is set up, how ServiceNow records map to PagerDuty. It makes no changes in PagerDuty or ServiceNow: PagerDuty is only read (GET), apart from two read-only analytics queries that PagerDuty requires to be sent as POST, and ServiceNow is only read through its Table API. **Run health check** reads everything (a few minutes on a large account), shows the results, and can be downloaded as Excel.
+
+Each check shows how many items fail, a Red/Amber/Green status from the Settings thresholds (any failure keeps a check from being green), and the failing items with links. A check with no items to test shows n/a.
+
+- **Paging safety:** policies in use (used by a service) with nobody on call at the first level now; policies in use with a first-level gap in the next 14 days; users on call in the next 14 days who have fewer than 2 different contact methods, not turned off, in their high urgency notification rules.
+- **Configuration hygiene:** teams with fewer than 2 members or no member with the manager role on the team; policies no service uses; policies in use with only one escalation level.
+- **Live operations:** triggered incidents older than 30 minutes that nobody acknowledged; the 30-day mean time to acknowledge and resolve, and the ten busiest services, from PagerDuty analytics (information only; shown as unavailable if the account has no analytics access).
+- **ServiceNow mapping:** for each kind of record that is switched on (users, assignment groups as PagerDuty teams, CIs as PagerDuty services); records with no PagerDuty ID are skipped, since not every record is onboarded): IDs that do not exist in PagerDuty, IDs shared by more than one record (allowed for assignment groups), records whose email (users) or name (groups, CIs) differs from PagerDuty, and PagerDuty users, teams or services that no ServiceNow record points at.
+
+**ServiceNow setup** is on the Settings tab: the instance address, a read-only service account, and for each kind of record the table, the field that holds the PagerDuty ID, the field compared with PagerDuty, and an optional encoded query (for example `active=true`). A blank table switches that check off; the CI table has to be chosen. **Test connection** makes a one-row read. The password is kept in `servicenow.json` (not committed), is never shown again, and is sent only to that address; the app refuses plain http except on localhost and refuses redirects to another host.
+
+The **trend** is the average passing rate of all checks, saved once a day (a later run the same day replaces it) and shown for the last 90 days, with the change in failing items since the previous day next to each check. The last run is also kept in `health_last.json` so the page has results after a restart.
+
 ## Responder Drill
 
 The **Responder Drill** tab pages on-call responders through temporary PagerDuty services and reports how they responded. **A real run sends real pages.**
