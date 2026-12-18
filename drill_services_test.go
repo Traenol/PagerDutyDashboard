@@ -32,16 +32,17 @@ func TestUsersSheetAndTeamServices(t *testing.T) {
 		}},
 		Phases: []*Phase{{Number: 1, StartedAt: &t0, Items: []*Item{
 			item("E1", "i1", notify("u1"), notify("u2"), ack("u1", 90*time.Second)),
-			item("E2", "i2", notify("u1")),
+			item("E2", "i2", notify("u1"), ack("u1", 210*time.Second)),
 		}}},
 	}
 	s := usersSheet(d, buildReport(d, t0).Incidents)
 	if len(s.rows) != 2 {
 		t.Fatalf("%+v", s.rows)
 	}
+	ann := 150.0 // the mean of 90 s and 210 s
 	want := [][]any{
-		{"Ann", "ann@x.com", "Team", "E1; E2", 2, 1, "i1; i2", "Yes; No", "Yes; No", "1.5; -"},
-		{"Bob", "bob@x.com", "Team", "E1", 1, 0, "i1", "Yes", "No", "-"},
+		{"Ann", "ann@x.com", "Team", "E1; E2", 2, 2, "i1; i2", "Yes; Yes", "Yes; Yes", minutes(&ann)},
+		{"Bob", "bob@x.com", "Team", "E1", 1, 0, "i1", "Yes", "No", minutes(nil)},
 	}
 	for r, row := range want {
 		for c, v := range row {

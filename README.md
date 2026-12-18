@@ -58,7 +58,7 @@ Both the plan export and the drill report have an **EP users** sheet: everyone o
 
 **Team summary** in the drill report also gives each team's ID and the IDs of the real services using its policies in the drill (the drill's own temporary services are left out), separated by semicolons. A drill planned before this was added shows "not recorded" until you press **Rebuild report**, which reads the services as they are now.
 
-**Users** in the drill report has one row per user: everyone on a policy in the drill plus anyone else who was notified or acknowledged, with their teams and policies, how many incidents they were notified on and how many they acknowledged. The last four columns list one value per incident, separated by semicolons and in the same order: the incident ID, whether anyone acknowledged it, whether this user did, and the minutes from the incident's creation to this user's acknowledgement ("-" if they did not). Resolving an incident nobody had acknowledged counts as acknowledging it.
+**Users** in the drill report has one row per user: everyone on a policy in the drill plus anyone else who was notified or acknowledged, with their teams and policies, how many incidents they were notified on and how many they acknowledged. Three columns list one value per incident, separated by semicolons and in the same order: the incident ID, whether anyone acknowledged it, and whether this user did. **MTTA** is that user's mean time, in minutes, from an incident's creation to their own acknowledgement, over the incidents they acknowledged ("n/a" if none). Resolving an incident nobody had acknowledged counts as acknowledging it.
 
 ### Drill report metrics
 

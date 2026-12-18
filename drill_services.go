@@ -6,7 +6,6 @@ package main
 import (
 	"context"
 	"sort"
-	"strconv"
 	"strings"
 )
 
@@ -78,14 +77,16 @@ type incidentUser struct {
 
 // usersSheet has one row per user of the drill's policies. The columns that
 // list values give one per incident, in the order of the Incidents column.
+// MTTA is the user's own mean over the incidents they acknowledged.
 func usersSheet(d *Drill, incidents []IncidentRow) sheet {
 	s := sheet{name: "Users", cols: []string{"Name", "Email", "Teams", "Escalation policies", "Incidents notified on", "Incidents acknowledged by user",
-		"Incidents", "Incident acknowledged (by anyone)", "Acknowledged by this user", "Time to acknowledge (minutes)"}}
+		"Incidents", "Incident acknowledged (by anyone)", "Acknowledged by this user", "MTTA (minutes)"}}
 	type row struct {
-		id, name, email                              string
-		teams, eps                                   map[string]bool
-		notified, acked                              int
-		incidents, anyone, own, minutesToAcknowledge []string
+		id, name, email        string
+		teams, eps             map[string]bool
+		notified, acked        int
+		seconds                float64 // summed over the acknowledged incidents
+		incidents, anyone, own []string
 	}
 	rows := map[string]*row{}
 	get := func(id string) *row {
@@ -124,15 +125,13 @@ func usersSheet(d *Drill, incidents []IncidentRow) sheet {
 			if u.notified {
 				r.notified++
 			}
-			mins := "-"
 			if u.seconds != nil {
 				r.acked++
-				mins = strconv.FormatFloat(round1(*u.seconds/60), 'f', 1, 64)
+				r.seconds += *u.seconds
 			}
 			r.incidents = append(r.incidents, in.IncidentID)
 			r.anyone = append(r.anyone, yes[in.MTTASeconds != nil])
 			r.own = append(r.own, yes[u.seconds != nil])
-			r.minutesToAcknowledge = append(r.minutesToAcknowledge, mins)
 		}
 	}
 	list := make([]*row, 0, len(rows))
@@ -142,8 +141,13 @@ func usersSheet(d *Drill, incidents []IncidentRow) sheet {
 	sort.Slice(list, func(i, j int) bool { return list[i].name+list[i].id < list[j].name+list[j].id })
 	for _, r := range list {
 		join := func(l []string) string { return strings.Join(l, "; ") }
+		var mtta *float64 // nil: they acknowledged nothing
+		if r.acked > 0 {
+			v := r.seconds / float64(r.acked)
+			mtta = &v
+		}
 		s.rows = append(s.rows, []any{r.name, r.email, join(sortedKeys(r.teams)), join(sortedKeys(r.eps)), r.notified, r.acked,
-			join(r.incidents), join(r.anyone), join(r.own), join(r.minutesToAcknowledge)})
+			join(r.incidents), join(r.anyone), join(r.own), minutes(mtta)})
 	}
 	return s
 }
