@@ -85,6 +85,8 @@ type PlanEP struct {
 	Primary     []UserRef `json:"primary,omitempty"` // level 1 on-calls
 	// Members is everyone on the policy, on call or not; nil in older plans.
 	Members []EPMember `json:"members"`
+	// Services are the real services using the policy; nil in older plans.
+	Services []Ref `json:"services"`
 	// Path is the policy's escalation rules; nil in older plans.
 	Path *EPPath `json:"path,omitempty"`
 	// OverlapAccepted: the operator accepted this policy sharing people with

@@ -352,6 +352,10 @@ func (e *Engine) ImportPlan(ctx context.Context, file io.Reader, fromEmail strin
 	if err != nil {
 		return err
 	}
+	services, err := epServices(ctx, c)
+	if err != nil {
+		return err
+	}
 
 	// the phases exactly as in the file
 	var phases []*Phase
@@ -402,6 +406,7 @@ func (e *Engine) ImportPlan(ctx context.Context, file io.Reader, fromEmail strin
 		}
 		ep.Users, ep.Primary = usersBetween(spans[ep.EPID], since, until)
 		ep.Members = members[ep.EPID]
+		ep.Services = serviceList(services, ep.EPID)
 		ep.Path = pathOf(current[ep.EPID])
 		var added []string
 		for _, u := range ep.Users {

@@ -99,6 +99,8 @@ type IncidentRow struct {
 	Level       int        `json:"level"` // level at acknowledgement; 0 if never
 	Method      string     `json:"method"`
 	Failed      []string   `json:"failed"` // "name (type: status)"
+	// people is what each user did, for the Users sheet of the export
+	people map[string]incidentUser
 }
 
 type DrillReport struct {
@@ -288,6 +290,7 @@ func buildReport(d *Drill, now time.Time) *DrillReport {
 			escalations := 0 // before the first acknowledgement
 			method := ""
 			before, after := map[string]bool{}, map[string]bool{} // notified before and after the first escalation
+			ackedAt := map[string]time.Time{}                       // each user's first acknowledgement
 			resolvedBy := ""
 			resolvedUnacked := false // the first answer was a resolve, not an acknowledgement
 			var logs []logEntry
@@ -356,6 +359,9 @@ func buildReport(d *Drill, now time.Time) *DrillReport {
 						firstAck = le.CreatedAt
 						method = ackMethod(le.Channel.Type)
 					}
+					if _, ok := ackedAt[le.Agent.ID]; !ok {
+						ackedAt[le.Agent.ID], names[le.Agent.ID] = le.CreatedAt, le.Agent.Summary
+					}
 					ir.Acks = append(ir.Acks, le.Agent.Summary+" at "+le.CreatedAt.Format(time.RFC3339))
 					for _, t := range counted {
 						t.ackers[le.Agent.ID] = true
@@ -374,6 +380,7 @@ func buildReport(d *Drill, now time.Time) *DrillReport {
 						if firstAck.IsZero() {
 							// resolving without acknowledging first: the resolve is the acknowledgement
 							firstAck, method, resolvedUnacked = le.CreatedAt, ackMethod(le.Channel.Type), true
+							ackedAt[le.Agent.ID], names[le.Agent.ID] = le.CreatedAt, le.Agent.Summary
 							ir.Acks = append(ir.Acks, le.Agent.Summary+" at "+le.CreatedAt.Format(time.RFC3339)+" (resolved)")
 							for _, t := range counted {
 								t.ackers[le.Agent.ID] = true
@@ -381,6 +388,19 @@ func buildReport(d *Drill, now time.Time) *DrillReport {
 						}
 					}
 				}
+			}
+			ir.people = map[string]incidentUser{}
+			for id := range notified {
+				ir.people[id] = incidentUser{name: names[id], notified: true}
+			}
+			for id, at := range ackedAt {
+				u := ir.people[id]
+				u.name = names[id]
+				if !created.IsZero() {
+					v := max(0, at.Sub(created).Seconds())
+					u.seconds = &v
+				}
+				ir.people[id] = u
 			}
 			for _, id := range sortedKeys(notified) {
 				ir.Notified = append(ir.Notified, names[id]+" ("+strings.Join(sortedKeys(notified[id]), ", ")+")")

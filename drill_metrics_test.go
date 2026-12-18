@@ -124,7 +124,7 @@ func TestMockDrillWritesNothingAndExports(t *testing.T) {
 		t.Fatal(err)
 	}
 	sheets := strings.Join(f.GetSheetList(), "|")
-	if sheets != "Success metrics|Diagnostic metrics|Team summary|Notification channels|Incidents|Notification failures|Failures|Phases|Activity|Simulation check|Simulation script" {
+	if sheets != "Success metrics|Diagnostic metrics|Team summary|Users|Notification channels|Incidents|Notification failures|Failures|Phases|Activity|Simulation check|Simulation script" {
 		t.Fatal(sheets)
 	}
 	if v, _ := f.GetCellValue("Success metrics", "A1"); !strings.Contains(v, "SIMULATED") {

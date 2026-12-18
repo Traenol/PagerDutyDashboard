@@ -326,14 +326,14 @@ func ReportWorkbook(d *Drill) ([]byte, error) {
 		}
 	}
 
-	teams := sheet{name: "Team summary", cols: []string{"Team", "In scope", "Tested", "Coverage %", "Reviewed", "% acknowledged", "MTTA (minutes)", "% within 5 minutes", "% unanswered", "Still escalating", "Level 1", "Level 2", "Level 3", "Level 4+", "Escalation effectiveness %", "Responders notified", "Responders who acknowledged", "Failed EPs", "Failure reasons"}}
+	teams := sheet{name: "Team summary", cols: []string{"Team", "Team ID", "Service IDs", "In scope", "Tested", "Coverage %", "Reviewed", "% acknowledged", "MTTA (minutes)", "% within 5 minutes", "% unanswered", "Still escalating", "Level 1", "Level 2", "Level 3", "Level 4+", "Escalation effectiveness %", "Responders notified", "Responders who acknowledged", "Failed EPs", "Failure reasons"}}
 	for i, t := range r.Teams {
-		teams.rows = append(teams.rows, []any{t.Team, t.InScope, t.Tested, orNA(t.Coverage), t.Reviewed, orNA(t.PctAcknowledged), minutes(t.MTTASeconds), orNA(t.PctTimely), orNA(t.PctUnanswered), t.Unfinished,
+		teams.rows = append(teams.rows, []any{t.Team, teamID(d, t.Team), teamServiceIDs(d, t.Team), t.InScope, t.Tested, orNA(t.Coverage), t.Reviewed, orNA(t.PctAcknowledged), minutes(t.MTTASeconds), orNA(t.PctTimely), orNA(t.PctUnanswered), t.Unfinished,
 			t.Levels[0], t.Levels[1], t.Levels[2], t.Levels[3], orNA(t.PctEffective), t.Responders, t.Ackers, t.FailedEPs, strings.Join(t.FailureReasons, "\n")})
-		for col, key := range map[int]string{3: "coverage", 5: "acked", 6: "mtta", 7: "timely", 8: "unanswered", 14: "effective"} {
+		for col, key := range map[int]string{5: "coverage", 7: "acked", 8: "mtta", 9: "timely", 10: "unanswered", 16: "effective"} {
 			teams.fill(i, col, t.Status[key])
 		}
-		teams.fill(i, 17, zeroIsGood(t.FailedEPs))
+		teams.fill(i, 19, zeroIsGood(t.FailedEPs))
 	}
 
 	activity := sheet{name: "Activity", cols: []string{"Item", "Value"}, rows: [][]any{
@@ -392,7 +392,9 @@ func ReportWorkbook(d *Drill) ([]byte, error) {
 		}
 	}
 
-	sheets := []sheet{overall, diag, teams, channels, incidents, notify, failures, phases, activity}
+	// built afresh: a saved report does not hold what each user did
+	users := usersSheet(d, buildReport(d, r.GeneratedAt).Incidents)
+	sheets := []sheet{overall, diag, teams, users, channels, incidents, notify, failures, phases, activity}
 	if sim == nil {
 		return workbook(append(sheets, epUsersSheet(d))...)
 	}

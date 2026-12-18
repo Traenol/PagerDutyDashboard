@@ -56,6 +56,10 @@ The program must be running (and the computer awake) for the review to happen on
 
 Both the plan export and the drill report have an **EP users** sheet: everyone on each escalation policy in the drill (direct targets, schedule members and team targets), with name and email, whether or not they are on call during a phase. The plan's "Users who could be paged" column, by contrast, only covers the phase's time window. The list is taken when the drill is planned, so a drill planned before this sheet existed needs planning again to fill it.
 
+**Team summary** in the drill report also gives each team's ID and the IDs of the real services using its policies in the drill (the drill's own temporary services are left out), separated by semicolons. A drill planned before this was added shows "not recorded" until you press **Rebuild report**, which reads the services as they are now.
+
+**Users** in the drill report has one row per user: everyone on a policy in the drill plus anyone else who was notified or acknowledged, with their teams and policies, how many incidents they were notified on and how many they acknowledged. The last four columns list one value per incident, separated by semicolons and in the same order: the incident ID, whether anyone acknowledged it, whether this user did, and the minutes from the incident's creation to this user's acknowledgement ("-" if they did not). Resolving an incident nobody had acknowledged counts as acknowledging it.
+
 ### Drill report metrics
 
 Each metric is marked Met or Missed against a fixed target (the Red and Amber thresholds in Settings are for the Readiness Review only).

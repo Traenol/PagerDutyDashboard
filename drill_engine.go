@@ -365,10 +365,14 @@ func (e *Engine) planEPs(ctx context.Context, c *Client, cfg *DrillConfig) ([]*P
 	if err != nil {
 		return nil, nil, err
 	}
+	services, err := epServices(ctx, c)
+	if err != nil {
+		return nil, nil, err
+	}
 	var out []*PlanEP
 	for _, ep := range eps {
 		team := ep.Teams[0].ID
-		out = append(out, &PlanEP{EPID: ep.ID, Name: ep.Name, URL: ep.HTMLURL, TeamID: team, TeamName: names[team], Members: members[ep.ID], Path: pathOf(ep),
+		out = append(out, &PlanEP{EPID: ep.ID, Name: ep.Name, URL: ep.HTMLURL, TeamID: team, TeamName: names[team], Members: members[ep.ID], Services: serviceList(services, ep.ID), Path: pathOf(ep),
 			ServiceName: serviceName(cfg.NameTemplate, cfg.RunLabel, ep.Name, names[team])})
 	}
 	return out, eps, nil
@@ -616,9 +620,11 @@ func (e *Engine) Rebuild(ctx context.Context, id string) (err error) {
 	d := e.findLocked(id)
 	missing := false
 	needUsers := false
+	needServices := false
 	if d != nil {
 		for _, ep := range d.Plan.EPs {
 			missing = missing || ep.Path == nil
+			needServices = needServices || ep.Services == nil
 		}
 		for _, p := range d.Phases {
 			for _, it := range p.Items {
@@ -648,6 +654,16 @@ func (e *Engine) Rebuild(ctx context.Context, id string) (err error) {
 		}
 		for _, ep := range all {
 			paths[ep.ID] = pathOf(ep)
+		}
+	}
+	var services map[string][]Ref // for drills planned before they were recorded
+	if needServices {
+		c, err := e.client()
+		if err != nil {
+			return err
+		}
+		if services, err = epServices(ctx, c); err != nil {
+			return err
 		}
 	}
 	// emails for notification failures gathered before they were kept
@@ -683,6 +699,9 @@ func (e *Engine) Rebuild(ctx context.Context, id string) (err error) {
 		for _, ep := range d.Plan.EPs {
 			if ep.Path == nil {
 				ep.Path = paths[ep.EPID]
+			}
+			if ep.Services == nil && needServices {
+				ep.Services = serviceList(services, ep.EPID)
 			}
 		}
 		for it, m := range emails {
